@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { browserManager } from './browserManager.ts';
-import type { BrowserManager } from './this.manager.ts';
+import type { BrowserManager } from './browserManager.ts';
 import type {
   BrowserPrincipal, BrowserProvider, ProviderAction, ProviderActionResult,
   ProviderCapabilities, ProviderObservation, ProviderSession, ProviderTab,
@@ -122,8 +122,8 @@ export class LocalBrowserProvider implements BrowserProvider {
         case 'forward': return fromAction(await this.manager.goForward(sessionId, tabId));
         case 'reload': return fromAction(await this.manager.reload(sessionId, tabId));
         case 'click': return fromAction(await this.manager.click(sessionId, tabId, str('selector')));
-        case 'type': return fromAction(await this.manager.type(sessionId, tabId, str('selector'), str('text')));
-        case 'fill': return fromAction(await this.manager.fill(sessionId, tabId, str('selector'), str('text')));
+        case 'type': return fromAction(await this.manager.type(sessionId, tabId, str('selector'), str('text'), a.pressEnter === true));
+        case 'fill': return fromAction(await this.manager.fill(sessionId, tabId, str('selector'), str('value', str('text'))));
         case 'scroll': return fromAction(await this.manager.scroll(sessionId, tabId, num('deltaX'), num('deltaY', 480)));
         case 'press': return fromAction(await this.manager.pressKey(sessionId, tabId, str('key')));
         case 'extract': return fromAction(await this.manager.extract(sessionId, tabId, str('selector', 'body')));
