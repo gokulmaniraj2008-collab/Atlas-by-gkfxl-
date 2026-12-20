@@ -37,9 +37,9 @@ test('desktop orchestrator rejects non-http start URLs', async () => {
 });
 
 test('orchestrator binds each session to its provider and owner', async () => {
-  const orchestrator = new BrowserOrchestrator(new StaticBrowserProviderRegistry([provider('local'), provider('cloud')]), 'cloud');
+  const orchestrator = new BrowserOrchestrator(new StaticBrowserProviderRegistry([fake('local'), fake('cloud')]), 'cloud');
   const created = await orchestrator.createSession(principal, {}, 'cloud');
-  assert.equal(created.result?.sessionId, 'session-cloud');
+  assert.equal(created.result?.sessionId, 's-1');
   const wrongProvider = await orchestrator.execute(principal, 'session-cloud', { name: 'state', args: {} }, 'local');
   assert.equal(wrongProvider.error?.code, 'SESSION_PROVIDER_MISMATCH');
   const wrongOwner = await orchestrator.execute({ userId: 'other-user', requestId: 'req-2' }, 'session-cloud', { name: 'state', args: {} });
