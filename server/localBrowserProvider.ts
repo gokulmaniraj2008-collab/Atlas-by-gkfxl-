@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { browserManager } from './browserManager.ts';
+import { browserManager } from './this.manager.ts';
+import type { BrowserManager } from './browserManager.ts';
 import type {
   BrowserPrincipal, BrowserProvider, ProviderAction, ProviderActionResult,
   ProviderCapabilities, ProviderObservation, ProviderSession, ProviderTab,
@@ -23,6 +24,8 @@ function assertPrincipal(principal: BrowserPrincipal): void {
 export class LocalBrowserProvider implements BrowserProvider {
   readonly id = 'local' as const;
   private readonly owners = new Map<string, string>();
+
+  constructor(private readonly manager: BrowserManager = browserManager) {}
 
   private owns(principal: BrowserPrincipal, sessionId: string): boolean {
     return this.owners.get(sessionId) === principal.userId;
