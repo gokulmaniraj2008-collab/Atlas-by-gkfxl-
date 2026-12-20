@@ -59,3 +59,9 @@ The branch now contains first-generation local and cloud adapters, registries, p
 - Neither PR has been merged. No production Supabase migration or deployment is claimed.
 
 - Provider registry tests verify explicit local/cloud selection and ensure an unavailable preferred provider is not silently replaced by another execution location.
+
+## Orchestration update
+- `server/browserOrchestrator.ts` now provides the desktop MCP provider-session boundary: explicit provider selection, capability checks before creation, HTTP(S)-only start URLs, provider/session identity consistency checks, and fail-closed behavior when the selected provider is absent.
+- Desktop provider session and action MCP tools now route through this orchestrator. The desktop registry currently contains only the local adapter; selecting `cloud` from this separate process correctly fails closed because no authenticated cloud RPC adapter is registered.
+- `tests/browser-orchestrator.test.ts` covers explicit selection, unavailable providers, and invalid start URLs and is included in `test:desktop`.
+- This is a consistent orchestration boundary in each repository, not yet a shared cross-process coordinator or session migration system.
