@@ -318,48 +318,50 @@ export async function executeMcpTool(
 
   log('info', 'mcp.tool_call', { requestId: reqId, tool: toolName, sessionId: sid });
 
+  try {
   switch (toolName) {
     case 'browser_navigate':
-      return browserManager.navigate(sid, tid, a.url as string);
+      return await browserManager.navigate(sid, tid, a.url as string);
     case 'browser_back':
-      return browserManager.goBack(sid, tid);
+      return await browserManager.goBack(sid, tid);
     case 'browser_forward':
-      return browserManager.goForward(sid, tid);
+      return await browserManager.goForward(sid, tid);
     case 'browser_reload':
-      return browserManager.reload(sid, tid);
+      return await browserManager.reload(sid, tid);
     case 'browser_new_tab':
-      return browserManager.createTab(sid, (a.url as string) || 'atlas://newtab');
+      return await browserManager.createTab(sid, (a.url as string) || 'atlas://newtab');
     case 'browser_close_tab':
-      return browserManager.closeTab(sid, a.tabId as string);
+      return await browserManager.closeTab(sid, a.tabId as string);
     case 'browser_switch_tab':
-      return browserManager.switchTab(sid, a.tabId as string);
+      return await browserManager.switchTab(sid, a.tabId as string);
     case 'browser_click':
-      return browserManager.click(sid, tid, a.selector as string, (a.timeoutMs as number) || 10000);
+      return await browserManager.click(sid, tid, a.selector as string, (a.timeoutMs as number) || 10000);
     case 'browser_type':
-      return browserManager.type(sid, tid, a.selector as string, a.text as string, Boolean(a.pressEnter));
+      return await browserManager.type(sid, tid, a.selector as string, a.text as string, Boolean(a.pressEnter));
     case 'browser_fill':
-      return browserManager.fill(sid, tid, a.selector as string, a.value as string);
+      return await browserManager.fill(sid, tid, a.selector as string, a.value as string);
     case 'browser_select':
-      return browserManager.select(sid, tid, a.selector as string, a.value as string);
+      return await browserManager.select(sid, tid, a.selector as string, a.value as string);
     case 'browser_hover':
-      return browserManager.hover(sid, tid, a.selector as string);
+      return await browserManager.hover(sid, tid, a.selector as string);
     case 'browser_scroll':
-      return browserManager.scroll(sid, tid, (a.deltaX as number) || 0, (a.deltaY as number) || 480);
+      return await browserManager.scroll(sid, tid, (a.deltaX as number) || 0, (a.deltaY as number) || 480);
     case 'browser_press_key':
-      return browserManager.pressKey(sid, tid, a.key as string);
+      return await browserManager.pressKey(sid, tid, a.key as string);
     case 'browser_wait':
-      return browserManager.waitFor(sid, tid, {
+      return await browserManager.waitFor(sid, tid, {
         selector: a.selector as string | undefined,
         state: a.state as 'visible' | 'hidden' | 'attached' | undefined,
         ms: a.ms as number | undefined,
         timeoutMs: a.timeoutMs as number | undefined,
       });
     case 'browser_extract':
-      return browserManager.extract(sid, tid, a.selector as string | undefined);
+      return await browserManager.extract(sid, tid, a.selector as string | undefined);
     case 'browser_screenshot':
-      return browserManager.screenshot(sid, tid, Boolean(a.fullPage));
+      return await browserManager.screenshot(sid, tid, Boolean(a.fullPage));
     case 'browser_get_state': {
       await browserManager.ensureSession(sid);
+      if (tid && !browserManager.getTab(sid, tid)) throw new Error('Requested tab was not found.');
       const tabState = browserManager.getTabs(sid);
       const obs = await browserManager.observePage(sid, tid);
       return {
@@ -372,7 +374,7 @@ export async function executeMcpTool(
       };
     }
     case 'browser_playback_state':
-      return browserManager.getPlayback(sid, tid);
+      return await browserManager.getPlayback(sid, tid);
     default:
       return {
         ok: false,
@@ -381,6 +383,17 @@ export async function executeMcpTool(
         durationMs: Date.now() - start,
         error: { code: 'NOT_IMPLEMENTED', message: 'Tool handler missing.', recovery: 'Check server build.' },
       };
+  }
+  } catch (error) {
+    return {
+      ok: false, requestId: reqId, action: toolName, durationMs: Date.now() - start,
+      error: {
+        code: 'BROWSER_OPERATION_FAILED',
+        message: error instanceof Error ? error.message : String(error),
+        recovery: 'Check browser health and tab IDs, then retry.',
+      },
+      verified: false,
+    };
   }
 }
 

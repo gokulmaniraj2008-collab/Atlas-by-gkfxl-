@@ -132,6 +132,7 @@ export class BrowserManager extends EventEmitter {
   private browser: Browser | null = null;
   private launchPromise: Promise<Browser> | null = null;
   private sessions = new Map<string, ManagedSession>();
+  private sessionStarts = new Map<string, Promise<ManagedSession>>();
   private chromiumPath: string | null = null;
   private localOrigin = 'http://127.0.0.1:3000';
   private startedAt = Date.now();
@@ -255,15 +256,28 @@ export class BrowserManager extends EventEmitter {
 
   async ensureSession(rawSessionId = 'default'): Promise<ManagedSession> {
     const sessionId = safeSessionId(rawSessionId);
+    const pending = this.sessionStarts.get(sessionId);
+    if (pending) return pending;
     const existing = this.sessions.get(sessionId);
-    if (existing && this.isBrowserConnected()) {
-      return existing;
-    }
+    if (existing && this.isBrowserConnected()) return existing;
     if (existing) {
-      // Browser reconnected; dispose stale handle
+      for (const tab of existing.tabs.values()) this.cleanupTab(tab);
       this.sessions.delete(sessionId);
+      await existing.context.close().catch(() => {});
+      // A concurrent caller may have started a replacement while the context closed.
+      const replacement = this.sessionStarts.get(sessionId);
+      if (replacement) return replacement;
     }
+    const start = this.createSession(sessionId);
+    this.sessionStarts.set(sessionId, start);
+    try {
+      return await start;
+    } finally {
+      if (this.sessionStarts.get(sessionId) === start) this.sessionStarts.delete(sessionId);
+    }
+  }
 
+  private async createSession(sessionId: string): Promise<ManagedSession> {
     const browser = await this.ensureBrowser();
     const prefs = store.getPreferences();
     const vp = VIEWPORT_PRESETS[prefs.defaultViewport] || VIEWPORT_PRESETS.desktop;
@@ -310,16 +324,18 @@ export class BrowserManager extends EventEmitter {
       storagePath,
       createdAt: Date.now(),
     };
-    this.sessions.set(sessionId, session);
-
-    log('info', 'session.created', {
-      sessionId,
-      restoredState: Boolean(storageState),
-    });
-
-    // Create initial home tab
-    await this.createTab(sessionId, 'atlas://newtab');
-    return session;
+    try {
+      const page = await context.newPage();
+      const tab = await this.registerPageAsTab(session, page, 'atlas://newtab');
+      session.activeTabId = tab.id;
+      this.sessions.set(sessionId, session);
+      this.emitTabUpdate(session);
+      log('info', 'session.created', { sessionId, restoredState: Boolean(storageState) });
+      return session;
+    } catch (error) {
+      await context.close().catch(() => {});
+      throw error;
+    }
   }
 
   async createIsolatedContext(viewportPreset: ViewportPreset = 'desktop'): Promise<BrowserContext> {
@@ -347,7 +363,7 @@ export class BrowserManager extends EventEmitter {
   getTab(sessionId: string, tabId?: string): ManagedTab | null {
     const session = this.sessions.get(safeSessionId(sessionId));
     if (!session) return null;
-    if (tabId && session.tabs.has(tabId)) return session.tabs.get(tabId)!;
+    if (tabId) return session.tabs.get(tabId) ?? null;
     if (session.activeTabId && session.tabs.has(session.activeTabId)) {
       return session.tabs.get(session.activeTabId)!;
     }
@@ -603,7 +619,10 @@ export class BrowserManager extends EventEmitter {
       this.emitTabUpdate(session);
 
       if (url && url !== 'atlas://newtab' && url !== 'about:blank') {
-        await this.navigate(session.id, tab.id, url);
+        const navigation = await this.navigate(session.id, tab.id, url);
+        if (!navigation.ok) {
+          return { ...navigation, requestId: reqId, action: 'new_tab', durationMs: Date.now() - start, data: { ...tab.info }, verified: false };
+        }
       }
 
       return {
@@ -934,6 +953,20 @@ export class BrowserManager extends EventEmitter {
         status: response?.status() ?? null,
         durationMs: Date.now() - start,
       });
+
+      const verificationPage = /^https?:\/\/(?:www\.)?google\.[^/]+\/sorry(?:\/|\?|$)/i.test(finalUrl);
+      if (verificationPage || (response && response.status() >= 400)) {
+        return {
+          ok: false, requestId: reqId, action: 'navigate', durationMs: Date.now() - start,
+          data: { url: displayUrl, title, status: response?.status() ?? null, redirects },
+          error: {
+            code: verificationPage ? 'SITE_VERIFICATION_REQUIRED' : 'HTTP_ERROR',
+            message: verificationPage ? 'The site requested verification from the hosted browser.' : 'The site returned HTTP ' + response?.status() + '.',
+            recovery: verificationPage ? 'Open the site on your device. YouTube links can use the Atlas YouTube player.' : 'Check the address or retry later.',
+          },
+          verified: false,
+        };
+      }
 
       return {
         ok: true,

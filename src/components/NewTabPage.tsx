@@ -34,7 +34,7 @@ const QUICK_LAUNCH = [
   },
   {
     title: 'YouTube',
-    subtitle: 'Live video player & playback',
+    subtitle: 'Open the device-side YouTube player',
     url: 'https://www.youtube.com',
     icon: Play,
   },
