@@ -1461,79 +1461,89 @@ export class BrowserManager extends EventEmitter {
       };
     }
 
-    const obs = await tab.page.evaluate(() => {
+    const obs = await tab.page.evaluate(String.raw\`(() => {
       const query = 'a[href], button, input, textarea, select, [role="button"], [role="link"], [role="textbox"]';
-      const nodes = Array.from(document.querySelectorAll(query)).filter((el) => {
+      const nodes = [];
+      for (const el of document.querySelectorAll(query)) {
         const rect = el.getBoundingClientRect();
-        if (rect.width < 4 || rect.height < 4) return false;
+        if (rect.width < 4 || rect.height < 4) continue;
         const style = window.getComputedStyle(el);
-        return style.visibility !== 'hidden' && style.display !== 'none' && Number(style.opacity) > 0;
-      }).slice(0, 60);
+        if (style.visibility === 'hidden' || style.display === 'none' || Number(style.opacity) <= 0) continue;
+        nodes.push(el);
+        if (nodes.length >= 60) break;
+      }
 
-      const elements = nodes.map((el, idx) => {
+      const elements = [];
+      for (let idx = 0; idx < nodes.length; idx += 1) {
+        const el = nodes[idx];
         const inputType = (el.getAttribute('type') || '').toLowerCase();
         const isPwd = el.tagName === 'INPUT' && inputType === 'password';
-        // Never read password/hidden input values!
-        const label =
-          el.getAttribute('aria-label') ||
+        const label = el.getAttribute('aria-label') ||
           el.getAttribute('title') ||
-          (el as HTMLElement).innerText?.trim() ||
+          el.innerText?.trim() ||
           (isPwd ? 'Password field' : '') ||
           el.getAttribute('placeholder') ||
           el.getAttribute('name') ||
           el.tagName.toLowerCase();
 
-        const options =
-          el.tagName === 'SELECT'
-            ? Array.from((el as HTMLSelectElement).options)
-                .slice(0, 12)
-                .map((o) => ({ value: o.value, label: o.text }))
-            : undefined;
+        let options;
+        if (el.tagName === 'SELECT') {
+          options = [];
+          const selectOptions = el.options;
+          for (let j = 0; j < Math.min(selectOptions.length, 12); j += 1) {
+            options.push({ value: selectOptions[j].value, label: selectOptions[j].text });
+          }
+        }
 
-        const sensitive =
-          isPwd ||
-          /\b(buy|purchase|checkout|pay|delete|remove account|transfer|order)\b/i.test(label);
-
-        return {
-          index: idx + 1,
-          tag: el.tagName.toLowerCase(),
-          role: el.getAttribute('role') || el.tagName.toLowerCase(),
-          type: inputType || undefined,
-          text: label.replace(/\s+/g, ' ').trim().slice(0, 80),
-          placeholder: el.getAttribute('placeholder') || undefined,
-          href: el.tagName === 'A' ? (el as HTMLAnchorElement).href?.slice(0, 140) : undefined,
-          selector: (() => {
-            if (el.id && /^[a-zA-Z][\w-]*$/.test(el.id)) return \`#\${el.id}\`;
-            const name = el.getAttribute('name');
-            if (name && /^[\w-]+$/.test(name)) return \`\${el.tagName.toLowerCase()}[name="\${name}"]\`;
-            const aria = el.getAttribute('aria-label');
-            if (aria && aria.length < 40) return \`\${el.tagName.toLowerCase()}[aria-label="\${aria.replace(/"/g, '\\"')}"]\`;
-            const testId = el.getAttribute('data-testid');
-            if (testId) return \`[data-testid="\${testId}"]\`;
-            const tag = el.tagName.toLowerCase();
-            const siblings = Array.from(el.parentElement?.children || []).filter((c) => c.tagName === el.tagName);
-            if (siblings.length === 1 && el.parentElement?.id && /^[a-zA-Z][\w-]*$/.test(el.parentElement.id)) {
-              return \`#\${el.parentElement.id} > \${tag}\`;
+        const sensitive = isPwd ||
+          /\\b(buy|purchase|checkout|pay|delete|remove account|transfer|order)\\b/i.test(label);
+        const tag = el.tagName.toLowerCase();
+        let selector = tag;
+        if (el.id && /^[a-zA-Z][\\w-]*$/.test(el.id)) {
+          selector = '#' + el.id;
+        } else {
+          const name = el.getAttribute('name');
+          const aria = el.getAttribute('aria-label');
+          const testId = el.getAttribute('data-testid');
+          if (name && /^[\\w-]+$/.test(name)) selector = tag + '[name="' + name + '"]';
+          else if (aria && aria.length < 40) selector = tag + '[aria-label="' + aria.replace(/"/g, '\\\\"') + '"]';
+          else if (testId) selector = '[data-testid="' + testId + '"]';
+          else {
+            const parent = el.parentElement;
+            let sameTagCount = 0;
+            if (parent) {
+              for (const sibling of parent.children) if (sibling.tagName === el.tagName) sameTagCount += 1;
             }
-            return tag;
-          })(),
+            if (sameTagCount === 1 && parent?.id && /^[a-zA-Z][\\w-]*$/.test(parent.id)) {
+              selector = '#' + parent.id + ' > ' + tag;
+            }
+          }
+        }
+
+        elements.push({
+          index: idx + 1,
+          tag,
+          role: el.getAttribute('role') || tag,
+          type: inputType || undefined,
+          text: String(label).replace(/\\s+/g, ' ').trim().slice(0, 80),
+          placeholder: el.getAttribute('placeholder') || undefined,
+          href: el.tagName === 'A' ? el.href?.slice(0, 140) : undefined,
+          selector,
           sensitive,
           options,
-          disabled: Boolean((el as HTMLButtonElement).disabled),
-        };
-      });
+          disabled: Boolean(el.disabled),
+        });
+      }
 
       const hasPasswordField = Boolean(document.querySelector('input[type="password"]'));
       const bodyText = (document.body?.innerText || '').trim();
       const hasPaymentIndicator =
         /credit card|card number|cvv|billing address|complete purchase|place your order/i.test(bodyText) &&
         Boolean(document.querySelector('input'));
-
       const captchaFrame = document.querySelector(
         'iframe[src*="recaptcha"], iframe[src*="hcaptcha"], iframe[src*="challenges.cloudflare"], [class*="captcha"]',
       );
-      const hasCaptcha =
-        Boolean(captchaFrame) ||
+      const hasCaptcha = Boolean(captchaFrame) ||
         /verify you are human|unusual traffic from your computer|i am not a robot/i.test(bodyText);
 
       return {
@@ -1552,8 +1562,7 @@ export class BrowserManager extends EventEmitter {
         viewportWidth: window.innerWidth,
         viewportHeight: window.innerHeight,
       };
-    });
-
+    })()\`);
     const video = await getPlaybackState(tab.page);
     return {
       ...obs,
