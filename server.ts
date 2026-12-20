@@ -92,7 +92,10 @@ export async function startServer(options: AtlasServerOptions = {}) {
   // Reject cross-origin browser requests to control routes; native local clients
   // without an Origin header remain supported. MCP keeps its bearer-token gate.
   app.use('/api', (req, res, next) => {
-    if (req.originalUrl.startsWith('/api/mcp')) {
+    // Only the authenticated Streamable HTTP MCP endpoint bypasses the
+    // local-browser origin guard. The legacy /api/mcp/tools and /api/mcp/call
+    // helper routes must remain loopback + same-origin protected too.
+    if (req.path === '/api/mcp') {
       next();
       return;
     }
