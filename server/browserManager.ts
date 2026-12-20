@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import {
@@ -41,10 +42,25 @@ const TRACKER_DOMAINS = [
   'outbrain.com',
 ];
 
+const requireFromApp = createRequire(import.meta.url);
+
+function hasBundledChromium(): boolean {
+  if (process.platform !== 'linux' || process.arch !== 'x64') return false;
+  try {
+    requireFromApp.resolve('@sparticuz/chromium');
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function discoverChromiumPath(): string | null {
   if (process.env.PLAYWRIGHT_CHROMIUM_PATH && fs.existsSync(process.env.PLAYWRIGHT_CHROMIUM_PATH)) {
     return process.env.PLAYWRIGHT_CHROMIUM_PATH;
   }
+
+  const playwrightPath = chromium.executablePath();
+  if (fs.existsSync(playwrightPath)) return playwrightPath;
 
   const bases = [
     process.env.PLAYWRIGHT_BROWSERS_PATH,
@@ -69,6 +85,10 @@ export function discoverChromiumPath(): string | null {
         if (fs.existsSync(direct2)) return direct2;
         const direct3 = path.join(base, entry, 'chrome-headless-shell');
         if (fs.existsSync(direct3)) return direct3;
+        for (const dir of ['chrome-linux64', 'chrome-headless-shell-linux64']) {
+          const binary = path.join(base, entry, dir, dir.startsWith('chrome-headless') ? 'chrome-headless-shell' : 'chrome');
+          if (fs.existsSync(binary)) return binary;
+        }
       }
       void candidates;
     } catch {
@@ -143,7 +163,7 @@ export class BrowserManager extends EventEmitter {
     }
     return {
       uptimeMs: Date.now() - this.startedAt,
-      chromiumAvailable: Boolean(this.getChromiumPath()),
+      chromiumAvailable: Boolean(this.getChromiumPath()) || hasBundledChromium(),
       chromiumPath: this.getChromiumPath(),
       browserConnected: this.isBrowserConnected(),
       activeSessions: this.sessions.size,
@@ -158,10 +178,15 @@ export class BrowserManager extends EventEmitter {
     if (this.launchPromise) return this.launchPromise;
 
     this.launchPromise = (async () => {
-      const executablePath = this.getChromiumPath();
+      let executablePath = this.getChromiumPath();
+      if (!executablePath && hasBundledChromium()) {
+        const { default: bundledChromium } = await import('@sparticuz/chromium');
+        executablePath = await bundledChromium.executablePath();
+        this.chromiumPath = executablePath;
+      }
       if (!executablePath) {
         throw new Error(
-          'Chromium executable was not found. Set PLAYWRIGHT_CHROMIUM_PATH or install Playwright Chromium.',
+          'Chromium executable was not found. Install Playwright Chromium or set PLAYWRIGHT_CHROMIUM_PATH.',
         );
       }
 
