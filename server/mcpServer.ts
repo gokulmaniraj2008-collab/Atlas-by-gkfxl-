@@ -1,6 +1,5 @@
 import { z } from 'zod';
 import type { ActionResult, McpToolDefinition } from '../shared/types.ts';
-import { randomUUID } from 'node:crypto';
 import { browserManager } from './browserManager.ts';
 import { LocalBrowserProvider } from './localBrowserProvider.ts';
 import { StaticBrowserProviderRegistry } from './providerRegistry.ts';
