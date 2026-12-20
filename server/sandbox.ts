@@ -143,6 +143,18 @@ a { color:#60a5fa; text-decoration:none; }
     res.send(`Atlas Browser Verification File\nOrganization: Engineering Atlas\nGenerated: ${new Date().toISOString()}\n`);
   });
 
+  router.get('/upload-test', (_req, res) => {
+    res.type('html').send(`<!doctype html><html><head><meta charset="utf-8"><title>Atlas Upload Test</title></head>
+<body><h1>Atlas Upload Test</h1><input id="upload-file" type="file">
+<output id="upload-output">No file selected</output>
+<script>
+document.querySelector('#upload-file').addEventListener('change', (event) => {
+ const file = event.target.files && event.target.files[0];
+ document.querySelector('#upload-output').textContent = file ? file.name + '|' + file.size : 'No file selected';
+});
+</script></body></html>`);
+  });
+
   router.get('/lab', (_req, res) => {
     res.type('html').send(`<!doctype html>
 <html lang="en">
