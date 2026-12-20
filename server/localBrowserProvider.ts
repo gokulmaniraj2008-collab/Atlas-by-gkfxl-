@@ -41,7 +41,7 @@ export class LocalBrowserProvider implements BrowserProvider {
         const navigation = await browserManager.navigate(sessionId, undefined, options.startUrl);
         if (!navigation.ok) {
           await browserManager.closeSession(sessionId);
-          return fromAction(navigation);
+          return failure(navigation.error?.code || 'LOCAL_START_URL_FAILED', navigation.error?.message || 'Could not open the requested start URL.');
         }
       }
       return { ok: true, verified: true, result: {
@@ -73,7 +73,7 @@ export class LocalBrowserProvider implements BrowserProvider {
     assertPrincipal(principal);
     const value = await browserManager.navigate(sessionId, tabId, url);
     if (!value.ok) return fromAction(value);
-    return { ok: true, verified: value.verified, result: { url: value.data?.url ?? url, title: value.data?.title ?? '' } };
+    return { ok: true, verified: value.verified === true, result: { url: value.data?.url ?? url, title: value.data?.title ?? '' } };
   }
 
   async observe(principal: BrowserPrincipal, sessionId: string, tabId?: string): Promise<ProviderActionResult<ProviderObservation>> {
