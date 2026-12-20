@@ -237,3 +237,29 @@ export interface McpToolDefinition {
   };
   _meta?: Record<string, unknown>;
 }
+
+export type BrowserProviderMode = 'atlas-managed' | 'chrome-mcp-launch' | 'chrome-mcp-cdp';
+export type ProviderConnectionState = 'disconnected' | 'connecting' | 'connected' | 'error';
+
+export interface BrowserProviderStatus {
+  selectedProvider: BrowserProviderMode;
+  state: ProviderConnectionState;
+  connection: 'mcp-connected' | 'mcp-disconnected' | 'unknown';
+  browserVersion: string | null;
+  browserProcessRunning: boolean | null;
+  activeTabCount: number | null;
+  toolCount: number;
+  lastError: string | null;
+  cdpUrl: string | null;
+}
+
+export interface BrowserProviderResponse {
+  ok: boolean;
+  provider: BrowserProviderStatus;
+  atlasManaged?: {
+    browserProcessRunning: boolean;
+    chromeVersion: string | null;
+    activeTabCount: number;
+  };
+  error?: string;
+}

@@ -1,7 +1,7 @@
 import type { TestCaseResult, TestSuiteReport } from '../shared/types.ts';
 import { browserManager } from './browserManager.ts';
 import { controlPlayback, getPlaybackState } from './mediaController.ts';
-import { handleMcpJsonRpc } from './mcpServer.ts';
+import { getMcpTools, handleMcpJsonRpc, MCP_TOOLS } from './mcpServer.ts';
 
 type TestFn = (ctx: { origin: string }) => Promise<{ detail: string }>;
 
@@ -445,6 +445,27 @@ const TESTS: TestSpec[] = [
         throw new Error('Page did not observe uploaded file metadata: ' + extractedData);
       }
       return { detail: `Uploaded ${result.data.filename} (${result.data.bytes} bytes); page-side filename and size verified` };
+    },
+  },
+  {
+    id: 'provider_tool_namespace',
+    number: 19,
+    name: 'Chrome MCP tool namespace preserves Atlas tools',
+    category: 'deterministic',
+    async run() {
+      const tools = getMcpTools();
+      const names = tools.map((tool) => tool.name);
+      const missingAtlasTools = MCP_TOOLS.filter((tool) => !names.includes(tool.name));
+      if (missingAtlasTools.length) {
+        throw new Error(`Provider integration removed Atlas tools: ${missingAtlasTools.map((tool) => tool.name).join(', ')}`);
+      }
+      if (new Set(names).size !== names.length) {
+        throw new Error('Provider tool discovery produced duplicate tool names.');
+      }
+      const chromeToolCount = tools.filter((tool) => tool.name.startsWith('chrome_devtools_')).length;
+      return {
+        detail: `${MCP_TOOLS.length} Atlas tools preserved; ${chromeToolCount} discovered Chrome tools are namespaced.`,
+      };
     },
   },
 ];

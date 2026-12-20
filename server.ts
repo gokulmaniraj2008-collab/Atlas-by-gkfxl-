@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import express from 'express';
+import { fileURLToPath } from 'node:url';
 import { WebSocketServer, WebSocket } from 'ws';
 import { z } from 'zod';
 import { createServer as createViteServer } from 'vite';
@@ -10,7 +11,8 @@ import type { HealthStatus, ViewportPreset } from './shared/types.ts';
 import { aiAgent } from './server/aiAgent.ts';
 import { browserManager } from './server/browserManager.ts';
 import { createRequestId, log } from './server/logger.ts';
-import { executeMcpTool, handleMcpJsonRpc, MCP_TOOLS } from './server/mcpServer.ts';
+import { executeMcpTool, getMcpTools, handleMcpJsonRpc, MCP_TOOLS } from './server/mcpServer.ts';
+import { CHROME_DEVTOOLS_TOOL_PREFIX, officialChromeMcp } from './server/officialChromeMcp.ts';
 import { createSandboxRouter, ensureSampleVideo } from './server/sandbox.ts';
 import { safeResolveInside, safeSessionId } from './server/security.ts';
 import { DOWNLOADS_DIR, store } from './server/store.ts';
@@ -19,7 +21,13 @@ import { runTestSuite } from './server/testRunner.ts';
 const PORT = Number(process.env.PORT || 3000);
 const isProd = process.env.NODE_ENV === 'production';
 
-async function startServer() {
+export interface AtlasServerOptions {
+  port?: number;
+  host?: string;
+  webRoot?: string;
+}
+
+export async function startServer(options: AtlasServerOptions = {}) {
   const app = express();
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '4mb' }));
@@ -32,11 +40,29 @@ async function startServer() {
     next();
   });
 
+  app.use((_req, res, next) => {
+    res.setHeader(
+      'Content-Security-Policy',
+      [
+        "default-src 'self'",
+        "base-uri 'self'",
+        "object-src 'none'",
+        "script-src 'self'",
+        "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+        "font-src 'self' data: https://fonts.gstatic.com",
+        "img-src 'self' data: blob: https:",
+        "connect-src 'self' ws: wss: https://generativelanguage.googleapis.com",
+        "frame-src 'self' https://www.youtube.com https://www.youtube-nocookie.com",
+        "media-src 'self' blob: data:",
+        "form-action 'self'",
+        "frame-ancestors 'none'",
+      ].join('; '),
+    );
+    next();
+  });
+
   // Serve deterministic Chromium verification fixtures (/sandbox/*)
   app.use('/sandbox', createSandboxRouter());
-
-  const localOrigin = `http://127.0.0.1:${PORT}`;
-  browserManager.setLocalOrigin(localOrigin);
 
   // Health & diagnostics endpoint
   app.get('/api/health', (_req, res) => {
@@ -55,6 +81,68 @@ async function startServer() {
       timestamp: Date.now(),
     };
     res.json(health);
+  });
+
+  const isLoopbackRequest = (req: express.Request): boolean => {
+    const address = req.socket.remoteAddress || '';
+    return address === '::1' || address === '127.0.0.1' || address.startsWith('127.') || address.startsWith('::ffff:127.');
+  };
+
+  app.get('/api/browser/provider', (req, res) => {
+    if (!isLoopbackRequest(req)) {
+      res.status(403).json({ ok: false, error: 'Browser provider status is available only to local clients.' });
+      return;
+    }
+    const managed = browserManager.getStats();
+    res.json({
+      ok: true,
+      provider: officialChromeMcp.getStatus(),
+      atlasManaged: {
+        browserProcessRunning: managed.browserConnected,
+        chromeVersion: managed.browserVersion,
+        activeTabCount: managed.activeTabs,
+      },
+    });
+  });
+
+  app.post('/api/browser/provider', async (req, res) => {
+    if (!isLoopbackRequest(req)) {
+      res.status(403).json({ ok: false, error: 'Browser provider control is available only to local clients.' });
+      return;
+    }
+    const parsed = z.object({
+      provider: z.enum(['atlas-managed', 'chrome-mcp-launch', 'chrome-mcp-cdp']),
+    }).safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ ok: false, error: 'Select a supported browser provider.' });
+      return;
+    }
+    try {
+      const provider = await officialChromeMcp.select(parsed.data.provider);
+      res.json({ ok: true, provider });
+    } catch (error) {
+      res.status(502).json({
+        ok: false,
+        provider: officialChromeMcp.getStatus(),
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  });
+
+  app.post('/api/browser/provider/reconnect', async (req, res) => {
+    if (!isLoopbackRequest(req)) {
+      res.status(403).json({ ok: false, error: 'Browser provider control is available only to local clients.' });
+      return;
+    }
+    try {
+      res.json({ ok: true, provider: await officialChromeMcp.reconnect() });
+    } catch (error) {
+      res.status(502).json({
+        ok: false,
+        provider: officialChromeMcp.getStatus(),
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
   });
 
   // Sessions & tabs
@@ -273,7 +361,15 @@ async function startServer() {
   // Stateless MCP Streamable HTTP endpoint. /api/mcp remains as a backwards-compatible alias.
   const handleMcpPost: express.RequestHandler = async (req, res) => {
     const requiredToken = process.env.ATLAS_MCP_TOKEN;
-    if (requiredToken && req.headers.authorization !== `Bearer ${requiredToken}`) {
+    if (!requiredToken) {
+      res.status(503).json({
+        jsonrpc: '2.0',
+        id: req.body?.id ?? null,
+        error: { code: -32001, message: 'Atlas MCP is disabled until ATLAS_MCP_TOKEN is configured.' },
+      });
+      return;
+    }
+    if (req.headers.authorization !== `Bearer ${requiredToken}`) {
       res.status(401).json({
         jsonrpc: '2.0',
         id: req.body?.id ?? null,
@@ -321,11 +417,16 @@ async function startServer() {
   app.delete('/mcp', (_req, res) => res.status(405).json({ error: 'Atlas MCP is stateless; DELETE is not supported.' }));
 
   app.get('/api/mcp/tools', (_req, res) => {
-    res.json({ ok: true, count: MCP_TOOLS.length, tools: MCP_TOOLS });
+    const tools = isLoopbackRequest(_req) ? getMcpTools() : MCP_TOOLS;
+    res.json({ ok: true, count: tools.length, tools });
   });
 
   app.post('/api/mcp/call', async (req, res) => {
     const name = String(req.body?.name || '');
+    if (name.startsWith(CHROME_DEVTOOLS_TOOL_PREFIX) && !isLoopbackRequest(req)) {
+      res.status(403).json({ ok: false, error: 'Chrome DevTools MCP tools are available only to local clients.' });
+      return;
+    }
     const args = (req.body?.arguments && typeof req.body.arguments === 'object' ? req.body.arguments : {}) as Record<string, unknown>;
     const result = await executeMcpTool(name, args);
     res.status(result.ok ? 200 : 400).json(result);
@@ -384,7 +485,7 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
-    const distDir = path.resolve('dist');
+    const distDir = options.webRoot || path.resolve('dist');
     app.use(express.static(distDir));
     app.get('*', (_req, res) => {
       res.sendFile(path.join(distDir, 'index.html'));
@@ -502,26 +603,51 @@ async function startServer() {
     });
   });
 
-  server.listen(PORT, '0.0.0.0', () => {
-    log('info', 'atlas.server_started', {
-      port: PORT,
-      chromiumPath: browserManager.getChromiumPath(),
-      geminiConfigured: Boolean(process.env.GEMINI_API_KEY),
+  const port = options.port ?? PORT;
+  const host = options.host ?? '0.0.0.0';
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(port, host, resolve);
+  });
+  const address = server.address();
+  const actualPort = address && typeof address === 'object' ? address.port : port;
+  browserManager.setLocalOrigin(`http://${host === '0.0.0.0' ? '127.0.0.1' : host}:${actualPort}`);
+  log('info', 'atlas.server_started', {
+    port: actualPort,
+    host,
+    chromiumPath: browserManager.getChromiumPath(),
+    geminiConfigured: Boolean(process.env.GEMINI_API_KEY),
+  });
+  ensureSampleVideo().catch((error) => {
+    log('warn', 'sandbox.video_generation_failed', {
+      error: error instanceof Error ? error.message : String(error),
     });
-    // Pre-generate deterministic VP8/Opus test video fixture in background so Test Lab is instant
-    ensureSampleVideo().catch(() => {});
   });
 
+  let shuttingDown = false;
   const gracefulShutdown = async () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
     log('info', 'atlas.shutting_down');
-    await browserManager.shutdown();
-    server.close(() => process.exit(0));
+    await stopServer(server);
+    process.exit(0);
   };
   process.on('SIGTERM', gracefulShutdown);
   process.on('SIGINT', gracefulShutdown);
+  return server;
 }
 
-startServer().catch((err) => {
-  log('error', 'atlas.startup_failed', { error: err instanceof Error ? err.message : String(err) });
-  process.exit(1);
-});
+export async function stopServer(server: http.Server): Promise<void> {
+  await officialChromeMcp.select('atlas-managed');
+  await browserManager.shutdown();
+  await new Promise<void>((resolve, reject) => {
+    server.close((error) => error ? reject(error) : resolve());
+  });
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url))) {
+  startServer().catch((err) => {
+    log('error', 'atlas.startup_failed', { error: err instanceof Error ? err.message : String(err) });
+    process.exit(1);
+  });
+}

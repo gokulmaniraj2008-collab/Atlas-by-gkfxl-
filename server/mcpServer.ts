@@ -2,6 +2,7 @@ import { z } from 'zod';
 import type { ActionResult, McpToolDefinition } from '../shared/types.ts';
 import { browserManager } from './browserManager.ts';
 import { createRequestId, log } from './logger.ts';
+import { CHROME_DEVTOOLS_TOOL_PREFIX, officialChromeMcp } from './officialChromeMcp.ts';
 
 const LIVE_VIEW_URI = 'ui://atlas-browser/live-view-v1.html';
 const LIVE_VIEW_HTML = String.raw`<!doctype html>
@@ -399,6 +400,10 @@ export const MCP_TOOLS: McpToolDefinition[] = [
   },
 ];
 
+export function getMcpTools(): McpToolDefinition[] {
+  return [...MCP_TOOLS, ...officialChromeMcp.getTools()];
+}
+
 const LIVE_VIEW_APP_TOOLS = new Set([
   'browser_navigate',
   'browser_back',
@@ -466,6 +471,40 @@ export async function executeMcpTool(
 ): Promise<ActionResult<unknown>> {
   const reqId = createRequestId('mcp');
   const start = Date.now();
+  if (toolName.startsWith(CHROME_DEVTOOLS_TOOL_PREFIX)) {
+    try {
+      const data = await officialChromeMcp.callTool(toolName, rawArgs);
+      const isError = data.isError === true;
+      return {
+        ok: !isError,
+        requestId: reqId,
+        action: toolName,
+        durationMs: Date.now() - start,
+        data,
+        ...(isError
+          ? {
+              error: {
+                code: 'CHROME_DEVTOOLS_TOOL_ERROR',
+                message: JSON.stringify(data.content || 'Chrome DevTools MCP reported a tool error.'),
+                recovery: 'Inspect the official tool response and retry after correcting its inputs or browser state.',
+              },
+            }
+          : {}),
+      };
+    } catch (error) {
+      return {
+        ok: false,
+        requestId: reqId,
+        action: toolName,
+        durationMs: Date.now() - start,
+        error: {
+          code: 'CHROME_DEVTOOLS_MCP_ERROR',
+          message: error instanceof Error ? error.message : String(error),
+          recovery: 'Check the Chrome DevTools MCP connection status and discovered input schema.',
+        },
+      };
+    }
+  }
   const schema = schemas[toolName];
   if (!schema) {
     return {
@@ -687,7 +726,7 @@ export async function handleMcpJsonRpc(body: JsonRpcRequest): Promise<Record<str
       jsonrpc: '2.0',
       id,
       result: {
-        tools: MCP_TOOLS,
+        tools: getMcpTools(),
       },
     };
   }
@@ -697,6 +736,14 @@ export async function handleMcpJsonRpc(body: JsonRpcRequest): Promise<Record<str
     const name = typeof params.name === 'string' ? params.name : '';
     const args = (params.arguments && typeof params.arguments === 'object' ? params.arguments : {}) as Record<string, unknown>;
     const result = await executeMcpTool(name, args);
+
+    if (name.startsWith(CHROME_DEVTOOLS_TOOL_PREFIX) && result.data && typeof result.data === 'object') {
+      return {
+        jsonrpc: '2.0',
+        id,
+        result: result.data,
+      };
+    }
 
     if (result.ok && name === 'browser_live_view' && result.data && typeof result.data === 'object') {
       const data = result.data as { screenshot: { mimeType: string; base64: string; width: number; height: number }; [key: string]: unknown };
