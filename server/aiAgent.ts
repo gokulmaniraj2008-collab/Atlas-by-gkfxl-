@@ -10,7 +10,7 @@ import type {
 } from '../shared/types.ts';
 import { browserManager } from './browserManager.ts';
 import { log } from './logger.ts';
-import { executeMcpTool } from './mcpServer.ts';
+import { claimLocalAgentSession, executeMcpTool } from './mcpServer.ts';
 import { getAgentChromeTools, findActivePage, findPageListTool, findSnapshotTool, createSnapshotArguments } from './providerAgentTools.ts';
 import { CHROME_DEVTOOLS_TOOL_PREFIX, officialChromeMcp } from './officialChromeMcp.ts';
 import { detectSensitiveAction, sanitizeTextForModel } from './security.ts';
@@ -211,6 +211,9 @@ class AgentController {
       const session = await browserManager.ensureSession(sessionId);
       const activeTab = browserManager.getTab(session.id, tabId);
       if (!activeTab) throw new Error('No active browser tab available.');
+      // Bind the existing visible desktop session to the provider contract so
+      // subsequent agent/MCP actions use the same ownership and adapter path.
+      await claimLocalAgentSession(session.id);
       activeTabId = activeTab.id;
     }
 
