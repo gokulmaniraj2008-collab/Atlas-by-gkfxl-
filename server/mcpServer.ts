@@ -359,6 +359,25 @@ export const MCP_TOOLS: McpToolDefinition[] = [
   },
 ];
 
+const LIVE_VIEW_APP_TOOLS = new Set([
+  'browser_navigate',
+  'browser_back',
+  'browser_forward',
+  'browser_reload',
+  'browser_switch_tab',
+  'browser_scroll',
+  'browser_get_state',
+  'browser_screenshot',
+]);
+for (const tool of MCP_TOOLS) {
+  if (LIVE_VIEW_APP_TOOLS.has(tool.name)) {
+    tool._meta = {
+      ...tool._meta,
+      ui: { ...((tool._meta?.ui as Record<string, unknown>) || {}), visibility: ['model', 'app'] },
+    };
+  }
+}
+
 const BaseArgs = z.object({
   sessionId: z.string().optional().default('default'),
   tabId: z.string().optional(),
