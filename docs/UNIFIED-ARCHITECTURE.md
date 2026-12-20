@@ -48,3 +48,7 @@ This branch adds the first type-level provider boundary only. It does not yet im
 - `BrowserManager.closeSession` now closes one isolated context and its tabs without shutting down the shared Chromium process.
 - The local adapter is server-internal only. The current desktop HTTP routes do not yet establish a verified user principal, so do not expose provider methods through new routes until the local authentication/authorization boundary is implemented.
 - Local upload and download capabilities are reported as unavailable through this adapter until a supported, verified transfer API is added.
+
+## Ownership hardening update
+- Local provider sessions are bound in the adapter to the principal that created them; mismatched principals are denied.
+- This is an in-process ownership guard, not a replacement for the desktop host's missing verified authentication boundary. Provider methods remain internal until that boundary exists.
