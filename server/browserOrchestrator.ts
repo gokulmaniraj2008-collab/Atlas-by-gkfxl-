@@ -53,10 +53,10 @@ export class BrowserOrchestrator {
       : failed('PROVIDER_UNAVAILABLE', 'The selected browser provider is not registered.');
   }
 
-  async execute(principal: BrowserPrincipal, sessionId: string, action: ProviderAction, providerId?: BrowserProviderId) {
+  async execute(principal: BrowserPrincipal, sessionId: string, action: ProviderAction, providerId?: BrowserProviderId, tabId?: string) {
     const provider = this.resolve(providerId);
     return provider
-      ? provider.execute(principal, sessionId, undefined, action)
+      ? provider.execute(principal, sessionId, tabId, action)
       : failed('PROVIDER_UNAVAILABLE', 'The selected browser provider is not registered.');
   }
 }
