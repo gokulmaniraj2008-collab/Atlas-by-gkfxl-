@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { isAllowedBrowserSocketOrigin, isLoopbackAddress } from '../server/security.ts';
+import { isAllowedBrowserSocketOrigin, isLoopbackAddress, isBlockedIpAddress, isSafePublicHttpUrl } from '../server/security.ts';
 import {
   createSecureWebPreferences,
   DESKTOP_CONTENT_SECURITY_POLICY,
@@ -46,4 +46,19 @@ test('browser control sockets accept only loopback clients and same-origin local
   assert.equal(isAllowedBrowserSocketOrigin('http://evil.example', '127.0.0.1:43129'), false);
   assert.equal(isAllowedBrowserSocketOrigin('http://127.0.0.1:43128', '127.0.0.1:43129'), false);
   assert.equal(isAllowedBrowserSocketOrigin(undefined, '127.0.0.1:43129'), true);
+});
+
+test('browser network guard blocks private, link-local, reserved and mapped IP ranges', () => {
+  for (const address of ['127.0.0.1', '10.1.2.3', '172.16.0.1', '192.168.1.1', '169.254.169.254', '100.64.0.1', '224.0.0.1', '::1', 'fc00::1', 'fe80::1', '::ffff:127.0.0.1']) {
+    assert.equal(isBlockedIpAddress(address), true, address);
+  }
+  assert.equal(isBlockedIpAddress('8.8.8.8'), false);
+  assert.equal(isBlockedIpAddress('2606:4700:4700::1111'), false);
+});
+
+test('browser network guard rejects private URLs but allows the local sandbox fixture', async () => {
+  assert.equal(await isSafePublicHttpUrl('http://127.0.0.1:3000/', 'http://127.0.0.1:3000'), false);
+  assert.equal(await isSafePublicHttpUrl('http://169.254.169.254/latest/meta-data', 'http://127.0.0.1:3000'), false);
+  assert.equal(await isSafePublicHttpUrl('http://127.0.0.1:3000/sandbox/lab', 'http://127.0.0.1:3000'), true);
+  assert.equal(await isSafePublicHttpUrl('file:///etc/passwd', 'http://127.0.0.1:3000'), false);
 });
