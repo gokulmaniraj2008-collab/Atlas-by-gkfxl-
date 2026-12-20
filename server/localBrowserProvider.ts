@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { browserManager } from './this.manager.ts';
-import type { BrowserManager } from './browserManager.ts';
+import { browserManager } from './browserManager.ts';
+import type { BrowserManager } from './this.manager.ts';
 import type {
   BrowserPrincipal, BrowserProvider, ProviderAction, ProviderActionResult,
   ProviderCapabilities, ProviderObservation, ProviderSession, ProviderTab,
@@ -44,11 +44,11 @@ export class LocalBrowserProvider implements BrowserProvider {
     assertPrincipal(principal);
     const sessionId = 'local_' + randomUUID();
     try {
-      await browserManager.ensureSession(sessionId);
+      await this.manager.ensureSession(sessionId);
       if (options?.startUrl) {
-        const navigation = await browserManager.navigate(sessionId, undefined, options.startUrl);
+        const navigation = await this.manager.navigate(sessionId, undefined, options.startUrl);
         if (!navigation.ok) {
-          await browserManager.closeSession(sessionId);
+          await this.manager.closeSession(sessionId);
           return failure(navigation.error?.code || 'LOCAL_START_URL_FAILED', navigation.error?.message || 'Could not open the requested start URL.');
         }
       }
@@ -64,7 +64,7 @@ export class LocalBrowserProvider implements BrowserProvider {
   async closeSession(principal: BrowserPrincipal, sessionId: string): Promise<ProviderActionResult<{ closed: boolean }>> {
     assertPrincipal(principal);
     if (!this.owns(principal, sessionId)) return failure('SESSION_ACCESS_DENIED', 'This local browser session does not belong to the current user.');
-    const result = fromAction(await browserManager.closeSession(sessionId));
+    const result = fromAction(await this.manager.closeSession(sessionId));
     if (result.ok) this.owners.delete(sessionId);
     return result;
   }
@@ -72,7 +72,7 @@ export class LocalBrowserProvider implements BrowserProvider {
   async listTabs(principal: BrowserPrincipal, sessionId: string): Promise<ProviderActionResult<{ tabs: ProviderTab[]; activeTabId: string | null }>> {
     assertPrincipal(principal);
     if (!this.owns(principal, sessionId)) return failure('SESSION_ACCESS_DENIED', 'This local browser session does not belong to the current user.');
-    const state = browserManager.getTabs(sessionId);
+    const state = this.manager.getTabs(sessionId);
     return { ok: true, verified: true, result: {
       tabs: state.tabs.map((tab) => ({
         tabId: tab.id, url: tab.url, title: tab.title,
@@ -85,7 +85,7 @@ export class LocalBrowserProvider implements BrowserProvider {
   async navigate(principal: BrowserPrincipal, sessionId: string, tabId: string | undefined, url: string): Promise<ProviderActionResult<{ url: string; title: string }>> {
     assertPrincipal(principal);
     if (!this.owns(principal, sessionId)) return failure('SESSION_ACCESS_DENIED', 'This local browser session does not belong to the current user.');
-    const value = await browserManager.navigate(sessionId, tabId, url);
+    const value = await this.manager.navigate(sessionId, tabId, url);
     if (!value.ok) return fromAction(value);
     return { ok: true, verified: value.verified === true, result: { url: value.data?.url ?? url, title: value.data?.title ?? '' } };
   }
@@ -94,7 +94,7 @@ export class LocalBrowserProvider implements BrowserProvider {
     assertPrincipal(principal);
     if (!this.owns(principal, sessionId)) return failure('SESSION_ACCESS_DENIED', 'This local browser session does not belong to the current user.');
     try {
-      const page = await browserManager.observePage(sessionId, tabId);
+      const page = await this.manager.observePage(sessionId, tabId);
       return { ok: true, verified: true, result: {
         url: page.url, title: page.title, textExcerpt: page.textExcerpt,
         observedAt: new Date().toISOString(),
@@ -115,19 +115,19 @@ export class LocalBrowserProvider implements BrowserProvider {
     try {
       switch (action.name) {
         case 'navigate': return this.navigate(principal, sessionId, tabId, str('url'));
-        case 'newTab': return fromAction(await browserManager.createTab(sessionId, str('url', 'atlas://newtab')));
-        case 'closeTab': return fromAction(await browserManager.closeTab(sessionId, str('tabId', tabId || '')));
-        case 'switchTab': return fromAction(await browserManager.switchTab(sessionId, str('tabId')));
-        case 'back': return fromAction(await browserManager.goBack(sessionId, tabId));
-        case 'forward': return fromAction(await browserManager.goForward(sessionId, tabId));
-        case 'reload': return fromAction(await browserManager.reload(sessionId, tabId));
-        case 'click': return fromAction(await browserManager.click(sessionId, tabId, str('selector')));
-        case 'type': return fromAction(await browserManager.type(sessionId, tabId, str('selector'), str('text')));
-        case 'fill': return fromAction(await browserManager.fill(sessionId, tabId, str('selector'), str('text')));
-        case 'scroll': return fromAction(await browserManager.scroll(sessionId, tabId, num('deltaX'), num('deltaY', 480)));
-        case 'press': return fromAction(await browserManager.pressKey(sessionId, tabId, str('key')));
-        case 'extract': return fromAction(await browserManager.extract(sessionId, tabId, str('selector', 'body')));
-        case 'screenshot': return fromAction(await browserManager.screenshot(sessionId, tabId, a.fullPage === true));
+        case 'newTab': return fromAction(await this.manager.createTab(sessionId, str('url', 'atlas://newtab')));
+        case 'closeTab': return fromAction(await this.manager.closeTab(sessionId, str('tabId', tabId || '')));
+        case 'switchTab': return fromAction(await this.manager.switchTab(sessionId, str('tabId')));
+        case 'back': return fromAction(await this.manager.goBack(sessionId, tabId));
+        case 'forward': return fromAction(await this.manager.goForward(sessionId, tabId));
+        case 'reload': return fromAction(await this.manager.reload(sessionId, tabId));
+        case 'click': return fromAction(await this.manager.click(sessionId, tabId, str('selector')));
+        case 'type': return fromAction(await this.manager.type(sessionId, tabId, str('selector'), str('text')));
+        case 'fill': return fromAction(await this.manager.fill(sessionId, tabId, str('selector'), str('text')));
+        case 'scroll': return fromAction(await this.manager.scroll(sessionId, tabId, num('deltaX'), num('deltaY', 480)));
+        case 'press': return fromAction(await this.manager.pressKey(sessionId, tabId, str('key')));
+        case 'extract': return fromAction(await this.manager.extract(sessionId, tabId, str('selector', 'body')));
+        case 'screenshot': return fromAction(await this.manager.screenshot(sessionId, tabId, a.fullPage === true));
         default: return failure('UNSUPPORTED_ACTION', 'The local provider does not implement action: ' + action.name);
       }
     } catch (error) {
