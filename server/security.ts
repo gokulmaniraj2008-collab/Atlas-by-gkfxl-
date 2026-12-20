@@ -19,7 +19,7 @@ export const INTERNAL_PAGES: Record<string, string> = {
 
 export function isLoopbackAddress(address: string): boolean {
   const normalized = address.toLowerCase().replace(/^::ffff:/, '');
-  return normalized === '::1' || normalized === '127.0.0.1' || /^127\\./.test(normalized);
+  return normalized === '::1' || normalized === '127.0.0.1' || /^127\./.test(normalized);
 }
 
 export function isAllowedBrowserSocketOrigin(origin: string | undefined, requestHost: string): boolean {
@@ -27,7 +27,7 @@ export function isAllowedBrowserSocketOrigin(origin: string | undefined, request
   try {
     const parsed = new URL(origin);
     const hostname = parsed.hostname.toLowerCase();
-    const isLoopbackHost = hostname === 'localhost' || hostname === '::1' || /^127\\./.test(hostname);
+    const isLoopbackHost = hostname === 'localhost' || hostname === '::1' || /^127\./.test(hostname);
     return (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
       isLoopbackHost && parsed.host.toLowerCase() === requestHost.toLowerCase();
   } catch {
