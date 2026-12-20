@@ -40,12 +40,12 @@ test('orchestrator binds each session to its provider and owner', async () => {
   const orchestrator = new BrowserOrchestrator(new StaticBrowserProviderRegistry([fake('local'), fake('cloud')]), 'cloud');
   const created = await orchestrator.createSession(principal, {}, 'cloud');
   assert.equal(created.result?.sessionId, 's-1');
-  const wrongProvider = await orchestrator.execute(principal, 'session-cloud', { name: 'state', args: {} }, 'local');
+  const wrongProvider = await orchestrator.execute(principal, 's-1', { name: 'state', args: {} }, 'local');
   assert.equal(wrongProvider.error?.code, 'SESSION_PROVIDER_MISMATCH');
-  const wrongOwner = await orchestrator.execute({ userId: 'other-user', requestId: 'req-2' }, 'session-cloud', { name: 'state', args: {} });
+  const wrongOwner = await orchestrator.execute({ userId: 'other-user', requestId: 'req-2' }, 's-1', { name: 'state', args: {} });
   assert.equal(wrongOwner.error?.code, 'SESSION_PROVIDER_MISMATCH');
-  const wrongClose = await orchestrator.closeSession(principal, 'session-cloud', 'local');
+  const wrongClose = await orchestrator.closeSession(principal, 's-1', 'local');
   assert.equal(wrongClose.error?.code, 'SESSION_PROVIDER_MISMATCH');
-  const closed = await orchestrator.closeSession(principal, 'session-cloud');
+  const closed = await orchestrator.closeSession(principal, 's-1');
   assert.equal(closed.ok, true);
 });
