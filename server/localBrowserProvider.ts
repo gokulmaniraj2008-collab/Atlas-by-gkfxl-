@@ -31,12 +31,24 @@ export class LocalBrowserProvider implements BrowserProvider {
     return this.owners.get(sessionId) === principal.userId;
   }
 
+  ownsSession(principal: BrowserPrincipal, sessionId: string): boolean {
+    return this.owns(principal, sessionId);
+  }
+
+  /** Internal desktop-agent bridge for an already-open local UI session. */
+  async claimExistingSession(principal: BrowserPrincipal, sessionId: string): Promise<void> {
+    assertPrincipal(principal);
+    if (!sessionId || sessionId.length > 64) throw new Error('Invalid local browser session ID.');
+    await this.manager.ensureSession(sessionId);
+    this.owners.set(sessionId, principal.userId);
+  }
+
   async capabilities(principal: BrowserPrincipal): Promise<ProviderCapabilities> {
     assertPrincipal(principal);
     return {
       tabs: true, screenshots: true, pageInspection: true,
-      accessibilitySnapshot: false, uploads: false, downloads: false,
-      persistentProfile: true, remoteExecution: false, maxUploadBytes: 0,
+      accessibilitySnapshot: false, uploads: true, downloads: true,
+      persistentProfile: true, remoteExecution: false, maxUploadBytes: 5 * 1024 * 1024,
     };
   }
 
@@ -122,6 +134,11 @@ export class LocalBrowserProvider implements BrowserProvider {
         case 'forward': return fromAction(await this.manager.goForward(sessionId, tabId));
         case 'reload': return fromAction(await this.manager.reload(sessionId, tabId));
         case 'click': return fromAction(await this.manager.click(sessionId, tabId, str('selector')));
+        case 'select': return fromAction(await this.manager.select(sessionId, tabId, str('selector'), str('value')));
+        case 'hover': return fromAction(await this.manager.hover(sessionId, tabId, str('selector')));
+        case 'wait': return fromAction(await this.manager.waitFor(sessionId, tabId, { selector: str('selector') || undefined, state: a.state as 'visible' | 'hidden' | 'attached' | undefined, ms: num('ms') || undefined, timeoutMs: num('timeoutMs') || undefined }));
+        case 'download': return fromAction(await this.manager.triggerDownload(sessionId, tabId, str('selector'), num('timeoutMs', 15000)));
+        case 'upload': return fromAction(await this.manager.uploadFile(sessionId, tabId, str('selector'), str('filename'), str('contentBase64')));
         case 'type': return fromAction(await this.manager.type(sessionId, tabId, str('selector'), str('text'), a.pressEnter === true));
         case 'fill': return fromAction(await this.manager.fill(sessionId, tabId, str('selector'), str('value', str('text'))));
         case 'scroll': return fromAction(await this.manager.scroll(sessionId, tabId, num('deltaX'), num('deltaY', 480)));
