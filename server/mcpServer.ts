@@ -509,7 +509,7 @@ const schemas: Record<string, z.ZodTypeAny> = {
 
 const localProvider = new LocalBrowserProvider(browserManager);
 const providerRegistry = new StaticBrowserProviderRegistry([localProvider]);
-const localPrincipal: BrowserPrincipal = { userId: 'local-desktop', requestId: 'mcp-provider' };
+const localPrincipal = (): BrowserPrincipal => ({ userId: 'local-desktop', requestId: createRequestId('provider') });
 
 function providerToActionResult(value: any, action: string): ActionResult<unknown> {
   return {
@@ -524,7 +524,7 @@ function providerToActionResult(value: any, action: string): ActionResult<unknow
 }
 
 export async function claimLocalAgentSession(sessionId: string): Promise<void> {
-  await localProvider.claimExistingSession(localPrincipal, sessionId);
+  await localProvider.claimExistingSession(localPrincipal(), sessionId);
 }
 
 export async function executeMcpTool(
@@ -614,11 +614,11 @@ export async function executeMcpTool(
       browser_download: 'download', browser_upload: 'upload', browser_get_state: 'state',
     };
     const providerAction = providerActionNames[toolName];
-    if (providerAction && localProvider.ownsSession(localPrincipal, sid)) {
+    if (providerAction && localProvider.ownsSession(localPrincipal(), sid)) {
       const args = { ...a };
       delete args.sessionId;
       delete args.tabId;
-      return providerToActionResult(await localProvider.execute(localPrincipal, sid, tid, {
+      return providerToActionResult(await localProvider.execute(localPrincipal(), sid, tid, {
         name: providerAction, args,
       }), toolName);
     }
@@ -627,12 +627,12 @@ export async function executeMcpTool(
       const provider = providerRegistry.get('local');
       if (!provider) throw new Error('Local browser provider is unavailable.');
       if (a.operation === 'create') {
-        return providerToActionResult(await provider.createSession(localPrincipal, { startUrl: a.startUrl as string | undefined }), toolName);
+        return providerToActionResult(await provider.createSession(localPrincipal(), { startUrl: a.startUrl as string | undefined }), toolName);
       }
       const sessionId = String(a.sessionId || '');
       if (!sessionId) throw new Error('sessionId is required for list and close operations.');
-      if (a.operation === 'close') return providerToActionResult(await provider.closeSession(localPrincipal, sessionId), toolName);
-      return providerToActionResult(await provider.listTabs(localPrincipal, sessionId), toolName);
+      if (a.operation === 'close') return providerToActionResult(await provider.closeSession(localPrincipal(), sessionId), toolName);
+      return providerToActionResult(await provider.listTabs(localPrincipal(), sessionId), toolName);
     }
     case 'browser_provider_action': {
       const provider = providerRegistry.get('local');
