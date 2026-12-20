@@ -14,6 +14,15 @@ export class BrowserOrchestrator {
     private readonly defaultProvider: BrowserProviderId,
   ) {}
 
+  private readonly sessionBindings = new Map<string, { providerId: BrowserProviderId; ownerId: string }>();
+
+  private resolveSession(principal: BrowserPrincipal, sessionId: string, requested?: BrowserProviderId): BrowserProvider | undefined {
+    const binding = this.sessionBindings.get(sessionId);
+    if (!binding) return this.resolve(requested);
+    if (binding.ownerId !== principal.userId || (requested && requested !== binding.providerId)) return undefined;
+    return this.registry.get(binding.providerId);
+  }
+
   private resolve(providerId?: BrowserProviderId): BrowserProvider | undefined {
     return this.registry.get(providerId ?? this.defaultProvider);
   }
@@ -40,6 +49,7 @@ export class BrowserOrchestrator {
         if (result.result?.sessionId) await provider.closeSession(principal, result.result.sessionId).catch(() => undefined);
         return failed('PROVIDER_MISMATCH', 'Provider returned a session for a different execution location.');
       }
+      if (result.ok && result.result?.sessionId) this.sessionBindings.set(result.result.sessionId, { providerId: provider.id, ownerId: principal.userId });
       return result;
     } catch (error) {
       return failed('PROVIDER_CREATE_FAILED', error instanceof Error ? error.message : 'Could not create browser session.', true);
@@ -47,16 +57,17 @@ export class BrowserOrchestrator {
   }
 
   async closeSession(principal: BrowserPrincipal, sessionId: string, providerId?: BrowserProviderId) {
-    const provider = this.resolve(providerId);
-    return provider
-      ? provider.closeSession(principal, sessionId)
-      : failed('PROVIDER_UNAVAILABLE', 'The selected browser provider is not registered.');
+    const provider = this.resolveSession(principal, sessionId, providerId);
+    if (!provider) return failed(this.sessionBindings.has(sessionId) ? 'SESSION_PROVIDER_MISMATCH' : 'PROVIDER_UNAVAILABLE', 'The selected provider does not match this session or is not registered.');
+    const result = await provider.closeSession(principal, sessionId);
+    if (result.ok) this.sessionBindings.delete(sessionId);
+    return result;
   }
 
   async execute(principal: BrowserPrincipal, sessionId: string, action: ProviderAction, providerId?: BrowserProviderId, tabId?: string) {
-    const provider = this.resolve(providerId);
+    const provider = this.resolveSession(principal, sessionId, providerId);
     return provider
       ? provider.execute(principal, sessionId, tabId, action)
-      : failed('PROVIDER_UNAVAILABLE', 'The selected browser provider is not registered.');
+      : failed(this.sessionBindings.has(sessionId) ? 'SESSION_PROVIDER_MISMATCH' : 'PROVIDER_UNAVAILABLE', 'The selected provider does not match this session or is not registered.');
   }
 }
