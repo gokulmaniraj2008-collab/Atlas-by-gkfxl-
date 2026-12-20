@@ -40,3 +40,11 @@ Do not remove or rename existing routes during the adapter phase. Keep existing 
 
 ## Verification status
 This branch adds the first type-level provider boundary only. It does not yet implement adapters, shared login, cross-provider session migration, cloud memory, workflow studio, or multi-agent execution. Build and test verification must be recorded after running the repository CI.
+
+
+## Adapter implementation update
+- `server/localBrowserProvider.ts` maps the provider contract to the existing Electron-owned `BrowserManager`.
+- `server/providerRegistry.ts` adds explicit provider registration and availability checks.
+- `BrowserManager.closeSession` now closes one isolated context and its tabs without shutting down the shared Chromium process.
+- The local adapter is server-internal only. The current desktop HTTP routes do not yet establish a verified user principal, so do not expose provider methods through new routes until the local authentication/authorization boundary is implemented.
+- Local upload and download capabilities are reported as unavailable through this adapter until a supported, verified transfer API is added.
