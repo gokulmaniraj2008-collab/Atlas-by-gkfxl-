@@ -90,11 +90,9 @@ async function call(name,args){await bridgeReady;return await rpcRequest('tools/
 async function refresh(){
  if(busy)return;busy=true;clearError();$('status').textContent='Updating…';
  try{
-  const [stateResult,shotResult]=await Promise.all([
-   call('browser_get_state',{sessionId,tabId:activeTabId||undefined}),
-   call('browser_screenshot',{sessionId,tabId:activeTabId||undefined})
-  ]);
+  const stateResult=await call('browser_get_state',{sessionId,tabId:activeTabId||undefined});
   const state=payload(stateResult);if(state.ok===false)throw new Error(state.error&&state.error.message||'Browser state unavailable');
+  const shotResult=await call('browser_screenshot',{sessionId,tabId:activeTabId||undefined});
   const shotContent=shotResult&&shotResult.content||[];
   const image=shotContent.find(item=>item.type==='image');
   const d=state.data||state;
@@ -109,7 +107,7 @@ $('forward').onclick=async()=>{try{await call('browser_forward',{sessionId,tabId
 $('scroll').onclick=async()=>{try{await call('browser_scroll',{sessionId,tabId:activeTabId||undefined,deltaY:550});await refresh()}catch(e){showError(e)}};
 $('refresh').onclick=refresh;
 $('open').onclick=()=>{if($('url').value)window.open($('url').value,'_blank','noopener')};
-bridgeReady.then(()=>{refresh();refreshTimer=setInterval(refresh,5000)}).catch(showError);
+bridgeReady.then(()=>{refresh();refreshTimer=setInterval(()=>{if(document.visibilityState==='visible')refresh()},15000)}).catch(showError);
 window.addEventListener('beforeunload',()=>{if(refreshTimer)clearInterval(refreshTimer)});
 })();
 </script></body></html>`;
