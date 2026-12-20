@@ -16,6 +16,24 @@ export const INTERNAL_PAGES: Record<string, string> = {
   'atlas://mcp': 'atlas://mcp',
 };
 
+export function isLoopbackAddress(address: string): boolean {
+  const normalized = address.toLowerCase().replace(/^::ffff:/, '');
+  return normalized === '::1' || normalized === '127.0.0.1' || /^127\\./.test(normalized);
+}
+
+export function isAllowedBrowserSocketOrigin(origin: string | undefined, requestHost: string): boolean {
+  if (!origin) return true; // Native desktop clients may omit Origin; socket address is checked separately.
+  try {
+    const parsed = new URL(origin);
+    const hostname = parsed.hostname.toLowerCase();
+    const isLoopbackHost = hostname === 'localhost' || hostname === '::1' || /^127\\./.test(hostname);
+    return (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+      isLoopbackHost && parsed.host.toLowerCase() === requestHost.toLowerCase();
+  } catch {
+    return false;
+  }
+}
+
 const BLOCKED_METADATA_HOSTS = new Set([
   '169.254.169.254',
   'metadata.google.internal',
