@@ -22,6 +22,9 @@ Atlas Browser is a real Chromium-powered AI browser built with **Playwright**, *
 │   ├── logger.ts              # Structured JSON logger with request IDs
 │   ├── testRunner.ts          # 15-test automated Chromium verification suite
 │   └── runTestsCli.ts         # CLI runner for `npm run test:atlas`
+├── mcp/
+│   ├── chrome-devtools.json   # Official Chrome DevTools MCP (launch Chrome)
+│   └── chrome-devtools.attach.json # Official MCP (attach to an existing debug-enabled Chrome)
 ├── src/
 │   ├── App.tsx                # Atlas Browser shell (tabs, toolbar, address bar, mobile nav)
 │   ├── index.css              # Tailwind CSS v4 + dual-theme (@custom-variant dark)
@@ -52,7 +55,45 @@ Atlas Browser is a real Chromium-powered AI browser built with **Playwright**, *
    ATLAS_LIVE_SMOKE=true npm run test:atlas
    ```
 
-## MCP Integration
+## Official Google Chrome DevTools MCP
+
+Atlas includes ready-to-use configurations for Google's maintained **Chrome DevTools MCP** server (`chrome-devtools-mcp`). This is an optional companion MCP server: it exposes Google's own Chrome automation and DevTools tools alongside Atlas's existing browser tools; it does not replace or remove Atlas's MCP server.
+
+**Requirements:** Node.js LTS, npm, and Google Chrome current stable or newer.
+
+### Option A — Let Chrome DevTools MCP launch Chrome
+
+Use `mcp/chrome-devtools.json` in an MCP client that supports local stdio servers. It runs:
+
+```bash
+npx -y chrome-devtools-mcp@latest --no-usage-statistics
+```
+
+The official server starts Chrome when a tool requiring a browser is first called.
+
+### Option B — Attach to an existing Chrome instance
+
+1. Close the Chrome instance you want to use, then start a dedicated Chrome profile with remote debugging enabled. On Windows PowerShell:
+
+   ```powershell
+   & "$env:ProgramFiles\\Google\\Chrome\\Application\\chrome.exe" --remote-debugging-port=9222 --user-data-dir="$env:LOCALAPPDATA\\Atlas\\ChromeDevToolsProfile"
+   ```
+
+   On macOS:
+
+   ```bash
+   "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --remote-debugging-port=9222 --user-data-dir="$HOME/Library/Application Support/Atlas/ChromeDevToolsProfile"
+   ```
+
+2. Use `mcp/chrome-devtools.attach.json` in your local MCP client. It connects to `http://127.0.0.1:9222`.
+
+**Security:** Keep the debugging port bound to localhost; never expose port 9222 to the public internet. Use a dedicated browser profile rather than your everyday personal Chrome profile because MCP tools can inspect and modify browser pages and data. Do not run both options at the same time unless you intentionally want two separate Chrome sessions.
+
+These JSON files are local stdio MCP client configurations. They are not remote HTTPS endpoints and cannot be pasted directly into a cloud-only custom MCP connector. Atlas's existing remote Streamable HTTP MCP endpoint remains separate.
+
+Official project: https://github.com/ChromeDevTools/chrome-devtools-mcp
+
+## Atlas MCP Integration
 
 Atlas exposes a stateless **MCP Streamable HTTP** endpoint:
 
