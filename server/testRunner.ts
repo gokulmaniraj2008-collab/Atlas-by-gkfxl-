@@ -384,6 +384,69 @@ const TESTS: TestSpec[] = [
       return { detail: 'Real page observed and screenshot returned as MCP image content.' };
     },
   },
+  {
+    id: 'mcp_file_download',
+    number: 17,
+    name: 'MCP download link capture and saved file verification',
+    category: 'deterministic',
+    async run({ origin }) {
+      const sessionId = `mcp-download-${Date.now()}`;
+      const nav = await handleMcpJsonRpc({
+        jsonrpc: '2.0', id: 171, method: 'tools/call',
+        params: { name: 'browser_navigate', arguments: { sessionId, url: `${origin}/sandbox/lab` } },
+      });
+      if ((nav?.result as { isError?: boolean })?.isError) throw new Error('Could not open download fixture.');
+      const call = await handleMcpJsonRpc({
+        jsonrpc: '2.0', id: 172, method: 'tools/call',
+        params: { name: 'browser_download', arguments: { sessionId, selector: '#link-download', timeoutMs: 10000 } },
+      });
+      const result = (call?.result as { isError?: boolean; structuredContent?: { ok?: boolean; data?: { filename?: string; bytes?: number; state?: string } } })?.structuredContent;
+      if (!result?.ok || result.data?.state !== 'completed' || !result.data?.filename || (result.data.bytes ?? 0) <= 0) {
+        throw new Error('Download was not saved and verified: ' + JSON.stringify(result));
+      }
+      return { detail: `Downloaded ${result.data.filename} (${result.data.bytes} bytes) and verified saved state` };
+    },
+  },
+  {
+    id: 'mcp_file_upload',
+    number: 18,
+    name: 'MCP file upload and page-side verification',
+    category: 'deterministic',
+    async run({ origin }) {
+      const sessionId = `mcp-upload-${Date.now()}`;
+      const nav = await handleMcpJsonRpc({
+        jsonrpc: '2.0', id: 181, method: 'tools/call',
+        params: { name: 'browser_navigate', arguments: { sessionId, url: `${origin}/sandbox/upload-test` } },
+      });
+      if ((nav?.result as { isError?: boolean })?.isError) throw new Error('Could not open upload fixture.');
+      const payload = Buffer.from('Atlas Browser upload verification\\n', 'utf8');
+      const call = await handleMcpJsonRpc({
+        jsonrpc: '2.0', id: 182, method: 'tools/call',
+        params: {
+          name: 'browser_upload',
+          arguments: {
+            sessionId,
+            selector: '#upload-file',
+            filename: 'atlas-upload-test.txt',
+            contentBase64: payload.toString('base64'),
+          },
+        },
+      });
+      const result = (call?.result as { isError?: boolean; structuredContent?: { ok?: boolean; data?: { filename?: string; bytes?: number; verified?: boolean } } })?.structuredContent;
+      if (!result?.ok || !result.data?.verified || result.data.filename !== 'atlas-upload-test.txt' || result.data.bytes !== payload.length) {
+        throw new Error('Upload input verification failed: ' + JSON.stringify(result));
+      }
+      const extracted = await handleMcpJsonRpc({
+        jsonrpc: '2.0', id: 183, method: 'tools/call',
+        params: { name: 'browser_extract', arguments: { sessionId, selector: '#upload-output' } },
+      });
+      const extractedData = (extracted?.result as { structuredContent?: { data?: { text?: string } } })?.structuredContent?.data?.text || '';
+      if (!extractedData.includes('atlas-upload-test.txt') || !extractedData.includes(String(payload.length))) {
+        throw new Error('Page did not observe uploaded file metadata: ' + extractedData);
+      }
+      return { detail: `Uploaded ${result.data.filename} (${result.data.bytes} bytes); page-side filename and size verified` };
+    },
+  },
 ];
 
 export async function runTestSuite(options: { includeLiveSmoke?: boolean } = {}): Promise<TestSuiteReport> {
