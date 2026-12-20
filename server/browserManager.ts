@@ -23,6 +23,7 @@ import {
 import { createRequestId, log } from './logger.ts';
 import { EMPTY_VIDEO_STATE, controlPlayback, getPlaybackState, type MediaCommand } from './mediaController.ts';
 import {
+  isSafePublicHttpUrl,
   resolveNavigationInput,
   safeResolveInside,
   safeSessionId,
@@ -308,25 +309,31 @@ export class BrowserManager extends EventEmitter {
        locale: 'en-US',
     });
 
-    // Avoid routing every network request unless tracker blocking is enabled.
-    // This reduces latency and avoids interfering with media-heavy pages.
-    if (prefs.blockTrackers) {
-      await context.route('**/*', async (route) => {
-        try {
-          const reqUrl = route.request().url();
-          if (reqUrl.startsWith('http')) {
-            const host = new URL(reqUrl).hostname.toLowerCase();
-            if (TRACKER_DOMAINS.some((d) => host === d || host.endsWith(`.${d}`))) {
-              await route.abort();
-              return;
-            }
-          }
+    // Guard every request, including redirects and subresources, against
+    // private/reserved DNS targets; apply tracker filtering in the same route.
+    await context.route('**/*', async (route) => {
+      try {
+        const reqUrl = route.request().url();
+        if (/^(data|blob|about):/i.test(reqUrl)) {
           await route.continue();
-        } catch {
-          // page might have closed mid-route
+          return;
         }
-      });
-    }
+        if (!await isSafePublicHttpUrl(reqUrl, this.localOrigin)) {
+          await route.abort('blockedbyclient');
+          return;
+        }
+        if (prefs.blockTrackers) {
+          const host = new URL(reqUrl).hostname.toLowerCase();
+          if (TRACKER_DOMAINS.some((d) => host === d || host.endsWith(`.${d}`))) {
+            await route.abort();
+            return;
+          }
+        }
+        await route.continue();
+      } catch {
+        await route.abort().catch(() => undefined);
+      }
+    });
 
     const session: ManagedSession = {
       id: sessionId,
@@ -354,13 +361,27 @@ export class BrowserManager extends EventEmitter {
   async createIsolatedContext(viewportPreset: ViewportPreset = 'desktop'): Promise<BrowserContext> {
     const browser = await this.ensureBrowser();
     const vp = VIEWPORT_PRESETS[viewportPreset] || VIEWPORT_PRESETS.desktop;
-    return browser.newContext({
+    const context = await browser.newContext({
       viewport: { width: vp.width, height: vp.height },
       deviceScaleFactor: vp.deviceScaleFactor,
       isMobile: vp.isMobile,
       hasTouch: vp.isMobile,
       acceptDownloads: true,
     });
+    await context.route('**/*', async (route) => {
+      try {
+        const requestUrl = route.request().url();
+        if (/^(data|blob|about):/i.test(requestUrl) ||
+            await isSafePublicHttpUrl(requestUrl, this.localOrigin)) {
+          await route.continue();
+        } else {
+          await route.abort('blockedbyclient');
+        }
+      } catch {
+        await route.abort().catch(() => undefined);
+      }
+    });
+    return context;
   }
 
   private serializeTabs(session: ManagedSession): TabInfo[] {
