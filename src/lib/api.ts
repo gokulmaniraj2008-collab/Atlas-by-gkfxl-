@@ -1,6 +1,8 @@
 import type {
   ActionResult,
   AgentRunState,
+  BrowserProviderMode,
+  BrowserProviderResponse,
   Bookmark,
   BrowserPreferences,
   DownloadItem,
@@ -27,6 +29,15 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
 
 export const atlasApi = {
   health: () => request<HealthStatus>('/api/health'),
+
+  getBrowserProvider: () => request<BrowserProviderResponse>('/api/browser/provider'),
+  selectBrowserProvider: (provider: BrowserProviderMode) =>
+    request<BrowserProviderResponse>('/api/browser/provider', {
+      method: 'POST',
+      body: JSON.stringify({ provider }),
+    }),
+  reconnectBrowserProvider: () =>
+    request<BrowserProviderResponse>('/api/browser/provider/reconnect', { method: 'POST' }),
 
   initSession: (sessionId: string) =>
     request<{ ok: boolean; sessionId: string; tabs: TabInfo[]; activeTabId: string | null }>(

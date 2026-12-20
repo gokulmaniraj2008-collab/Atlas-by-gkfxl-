@@ -21,6 +21,8 @@ import {
 } from 'lucide-react';
 import type {
   AgentRunState,
+  BrowserProviderMode,
+  BrowserProviderResponse,
   Bookmark,
   BrowserPreferences,
   DownloadItem,
@@ -110,12 +112,59 @@ export const SidePanel: React.FC<SidePanelProps> = ({
   const [testError, setTestError] = useState<string | null>(null);
 
   const [sessionClearedNote, setSessionClearedNote] = useState(false);
+  const [providerStatus, setProviderStatus] = useState<BrowserProviderResponse | null>(null);
+  const [providerBusy, setProviderBusy] = useState(false);
+  const [providerError, setProviderError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (activeTab === 'mcp' && mcpTools.length === 0) {
+    if (activeTab === 'mcp') {
       atlasApi.getMcpTools().then((res) => setMcpTools(res.tools || [])).catch(() => {});
     }
-  }, [activeTab, mcpTools.length]);
+  }, [activeTab]);
+
+  useEffect(() => {
+    if (activeTab !== 'settings') return;
+    let active = true;
+    const refresh = () => atlasApi.getBrowserProvider()
+      .then((res) => {
+        if (active) {
+          setProviderStatus(res);
+          setProviderError(null);
+        }
+      })
+      .catch((err) => {
+        if (active) setProviderError(err instanceof Error ? err.message : String(err));
+      });
+    void refresh();
+    const interval = window.setInterval(refresh, 5000);
+    return () => {
+      active = false;
+      window.clearInterval(interval);
+    };
+  }, [activeTab]);
+
+  const handleSelectBrowserProvider = async (provider: BrowserProviderMode, reconnect = false) => {
+    setProviderBusy(true);
+    setProviderError(null);
+    setProviderStatus((current) => current
+      ? { ...current, provider: { ...current.provider, selectedProvider: provider, state: 'connecting', lastError: null } }
+      : current);
+    try {
+      const result = reconnect
+        ? await atlasApi.reconnectBrowserProvider()
+        : await atlasApi.selectBrowserProvider(provider);
+      setProviderStatus(result);
+      if (!result.ok) setProviderError(result.error || result.provider.lastError || 'Could not connect to the selected provider.');
+      if (activeTab === 'mcp') {
+        const tools = await atlasApi.getMcpTools();
+        setMcpTools(tools.tools || []);
+      }
+    } catch (err) {
+      setProviderError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setProviderBusy(false);
+    }
+  };
 
   const handleRunAgent = async (e?: React.FormEvent, customGoal?: string) => {
     e?.preventDefault();
@@ -636,7 +685,10 @@ export const SidePanel: React.FC<SidePanelProps> = ({
                   MCP Server &amp; Tools
                 </h2>
                 <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                  {mcpTools.length || 19} validated tools at <code className="font-mono">/api/mcp</code>
+                  {mcpTools.length > 0
+                    ? `${mcpTools.length} discovered tools at `
+                    : 'Discovering tools at '}
+                  <code className="font-mono">/api/mcp</code>
                 </p>
               </div>
               <button
@@ -658,7 +710,7 @@ export const SidePanel: React.FC<SidePanelProps> = ({
                 onChange={(e) => handleSelectMcpTool(e.target.value)}
                 className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 font-mono text-xs text-slate-900 dark:border-slate-700 dark:bg-[#0c0e12] dark:text-slate-100"
               >
-                {(mcpTools.length > 0 ? mcpTools : [{ name: 'browser_get_state', description: '' }]).map((t) => (
+                {mcpTools.map((t) => (
                   <option key={t.name} value={t.name} className="bg-white dark:bg-slate-900">
                     {t.name}
                   </option>
@@ -824,6 +876,86 @@ export const SidePanel: React.FC<SidePanelProps> = ({
             <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
               Settings &amp; Privacy
             </h2>
+
+            <section className="space-y-3 rounded-xl border border-slate-200 p-3 dark:border-slate-800">
+              <div>
+                <h3 className="text-xs font-semibold text-slate-800 dark:text-slate-200">Browser provider</h3>
+                <p className="mt-1 text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">
+                  Chrome DevTools MCP tools are discovered from the official server. Attach mode requires a dedicated Chrome profile already listening on localhost port 9222.
+                </p>
+              </div>
+              <select
+                value={providerStatus?.provider.selectedProvider || 'atlas-managed'}
+                onChange={(event) => void handleSelectBrowserProvider(event.target.value as BrowserProviderMode)}
+                disabled={providerBusy}
+                className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs text-slate-900 disabled:opacity-60 dark:border-slate-700 dark:bg-[#0c0e12] dark:text-slate-100"
+              >
+                <option value="atlas-managed">Atlas-managed Playwright Chromium</option>
+                <option value="chrome-mcp-launch">Official Chrome DevTools MCP (launch)</option>
+                <option value="chrome-mcp-cdp">Official Chrome DevTools MCP (localhost CDP)</option>
+              </select>
+              {providerBusy && (
+                <p className="inline-flex items-center gap-1.5 text-[11px] text-blue-600 dark:text-blue-400">
+                  <Loader2 className="h-3 w-3 animate-spin" /> Connecting to selected MCP provider…
+                </p>
+              )}
+              {providerStatus && (
+                <dl className="grid grid-cols-2 gap-x-3 gap-y-2 text-[11px]">
+                  <dt className="text-slate-500 dark:text-slate-400">Provider</dt>
+                  <dd className="text-right font-medium text-slate-800 dark:text-slate-200">
+                    {providerStatus.provider.selectedProvider === 'atlas-managed'
+                      ? 'Atlas Playwright'
+                      : providerStatus.provider.selectedProvider === 'chrome-mcp-launch'
+                        ? 'Official Chrome MCP'
+                        : 'Chrome MCP · localhost CDP'}
+                  </dd>
+                  <dt className="text-slate-500 dark:text-slate-400">Connection</dt>
+                  <dd className="text-right font-medium text-slate-800 dark:text-slate-200">
+                    {providerStatus.provider.selectedProvider === 'atlas-managed'
+                      ? providerStatus.atlasManaged?.browserProcessRunning ? 'Connected' : 'Disconnected'
+                      : providerStatus.provider.state}
+                  </dd>
+                  <dt className="text-slate-500 dark:text-slate-400">Browser process</dt>
+                  <dd className="text-right text-slate-700 dark:text-slate-300">
+                    {providerStatus.provider.selectedProvider === 'atlas-managed'
+                      ? providerStatus.atlasManaged?.browserProcessRunning ? 'Running' : 'Stopped'
+                      : 'Unknown (not reported by MCP)'}
+                  </dd>
+                  <dt className="text-slate-500 dark:text-slate-400">Browser version</dt>
+                  <dd className="text-right text-slate-700 dark:text-slate-300">
+                    {providerStatus.provider.selectedProvider === 'atlas-managed'
+                      ? providerStatus.atlasManaged?.chromeVersion || 'Not running'
+                      : 'Unknown (not reported by MCP)'}
+                  </dd>
+                  <dt className="text-slate-500 dark:text-slate-400">Active tabs</dt>
+                  <dd className="text-right text-slate-700 dark:text-slate-300">
+                    {providerStatus.provider.selectedProvider === 'atlas-managed'
+                      ? providerStatus.atlasManaged?.activeTabCount ?? 0
+                      : 'Unknown (not reported by MCP)'}
+                  </dd>
+                  <dt className="text-slate-500 dark:text-slate-400">Available Chrome tools</dt>
+                  <dd className="text-right text-slate-700 dark:text-slate-300">{providerStatus.provider.toolCount}</dd>
+                </dl>
+              )}
+              {(providerError || providerStatus?.provider.lastError) && (
+                <p role="alert" className="break-words rounded-lg bg-rose-500/10 p-2 text-[11px] text-rose-700 dark:text-rose-300">
+                  {providerError || providerStatus?.provider.lastError}
+                </p>
+              )}
+              {providerStatus && providerStatus.provider.selectedProvider !== 'atlas-managed' && (
+                <button
+                  type="button"
+                  disabled={providerBusy}
+                  onClick={() => void handleSelectBrowserProvider(providerStatus.provider.selectedProvider, true)}
+                  className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-slate-200 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+                >
+                  <Plug className="h-3.5 w-3.5" /> Reconnect Chrome MCP
+                </button>
+              )}
+              <p className="text-[10px] leading-relaxed text-slate-500 dark:text-slate-400">
+                The current Atlas viewport and Gemini agent continue using Atlas-managed Playwright sessions. Chrome MCP is an independent, explicitly connected tool provider; it does not silently take over Atlas tabs.
+              </p>
+            </section>
 
             <div className="space-y-3 border-b border-slate-200 pb-4 dark:border-slate-800">
               <div className="space-y-1">

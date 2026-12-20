@@ -10,7 +10,8 @@ import type { HealthStatus, ViewportPreset } from './shared/types.ts';
 import { aiAgent } from './server/aiAgent.ts';
 import { browserManager } from './server/browserManager.ts';
 import { createRequestId, log } from './server/logger.ts';
-import { executeMcpTool, handleMcpJsonRpc, MCP_TOOLS } from './server/mcpServer.ts';
+import { executeMcpTool, getMcpTools, handleMcpJsonRpc, MCP_TOOLS } from './server/mcpServer.ts';
+import { CHROME_DEVTOOLS_TOOL_PREFIX, officialChromeMcp } from './server/officialChromeMcp.ts';
 import { createSandboxRouter, ensureSampleVideo } from './server/sandbox.ts';
 import { safeResolveInside, safeSessionId } from './server/security.ts';
 import { DOWNLOADS_DIR, store } from './server/store.ts';
@@ -55,6 +56,68 @@ async function startServer() {
       timestamp: Date.now(),
     };
     res.json(health);
+  });
+
+  const isLoopbackRequest = (req: express.Request): boolean => {
+    const address = req.socket.remoteAddress || '';
+    return address === '::1' || address === '127.0.0.1' || address.startsWith('127.') || address.startsWith('::ffff:127.');
+  };
+
+  app.get('/api/browser/provider', (req, res) => {
+    if (!isLoopbackRequest(req)) {
+      res.status(403).json({ ok: false, error: 'Browser provider status is available only to local clients.' });
+      return;
+    }
+    const managed = browserManager.getStats();
+    res.json({
+      ok: true,
+      provider: officialChromeMcp.getStatus(),
+      atlasManaged: {
+        browserProcessRunning: managed.browserConnected,
+        chromeVersion: managed.browserVersion,
+        activeTabCount: managed.activeTabs,
+      },
+    });
+  });
+
+  app.post('/api/browser/provider', async (req, res) => {
+    if (!isLoopbackRequest(req)) {
+      res.status(403).json({ ok: false, error: 'Browser provider control is available only to local clients.' });
+      return;
+    }
+    const parsed = z.object({
+      provider: z.enum(['atlas-managed', 'chrome-mcp-launch', 'chrome-mcp-cdp']),
+    }).safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ ok: false, error: 'Select a supported browser provider.' });
+      return;
+    }
+    try {
+      const provider = await officialChromeMcp.select(parsed.data.provider);
+      res.json({ ok: true, provider });
+    } catch (error) {
+      res.status(502).json({
+        ok: false,
+        provider: officialChromeMcp.getStatus(),
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  });
+
+  app.post('/api/browser/provider/reconnect', async (req, res) => {
+    if (!isLoopbackRequest(req)) {
+      res.status(403).json({ ok: false, error: 'Browser provider control is available only to local clients.' });
+      return;
+    }
+    try {
+      res.json({ ok: true, provider: await officialChromeMcp.reconnect() });
+    } catch (error) {
+      res.status(502).json({
+        ok: false,
+        provider: officialChromeMcp.getStatus(),
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
   });
 
   // Sessions & tabs
@@ -273,7 +336,15 @@ async function startServer() {
   // Stateless MCP Streamable HTTP endpoint. /api/mcp remains as a backwards-compatible alias.
   const handleMcpPost: express.RequestHandler = async (req, res) => {
     const requiredToken = process.env.ATLAS_MCP_TOKEN;
-    if (requiredToken && req.headers.authorization !== `Bearer ${requiredToken}`) {
+    if (!requiredToken) {
+      res.status(503).json({
+        jsonrpc: '2.0',
+        id: req.body?.id ?? null,
+        error: { code: -32001, message: 'Atlas MCP is disabled until ATLAS_MCP_TOKEN is configured.' },
+      });
+      return;
+    }
+    if (req.headers.authorization !== `Bearer ${requiredToken}`) {
       res.status(401).json({
         jsonrpc: '2.0',
         id: req.body?.id ?? null,
@@ -321,11 +392,16 @@ async function startServer() {
   app.delete('/mcp', (_req, res) => res.status(405).json({ error: 'Atlas MCP is stateless; DELETE is not supported.' }));
 
   app.get('/api/mcp/tools', (_req, res) => {
-    res.json({ ok: true, count: MCP_TOOLS.length, tools: MCP_TOOLS });
+    const tools = isLoopbackRequest(_req) ? getMcpTools() : MCP_TOOLS;
+    res.json({ ok: true, count: tools.length, tools });
   });
 
   app.post('/api/mcp/call', async (req, res) => {
     const name = String(req.body?.name || '');
+    if (name.startsWith(CHROME_DEVTOOLS_TOOL_PREFIX) && !isLoopbackRequest(req)) {
+      res.status(403).json({ ok: false, error: 'Chrome DevTools MCP tools are available only to local clients.' });
+      return;
+    }
     const args = (req.body?.arguments && typeof req.body.arguments === 'object' ? req.body.arguments : {}) as Record<string, unknown>;
     const result = await executeMcpTool(name, args);
     res.status(result.ok ? 200 : 400).json(result);
@@ -512,8 +588,12 @@ async function startServer() {
     ensureSampleVideo().catch(() => {});
   });
 
+  let shuttingDown = false;
   const gracefulShutdown = async () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
     log('info', 'atlas.shutting_down');
+    await officialChromeMcp.select('atlas-managed');
     await browserManager.shutdown();
     server.close(() => process.exit(0));
   };

@@ -3,7 +3,7 @@
 **Organization:** Engineering Atlas  
 **Founder:** Gokul
 
-Atlas Browser is a real Chromium-powered AI browser built with **Playwright**, **CDP live screencast streaming**, **Express + WebSocket**, **React 19 + TypeScript + Tailwind CSS**, an **MCP (Model Context Protocol) server** with 19 validated tools, and a Gemini-powered autonomous browser agent running the `OBSERVE → PLAN → ACT → VERIFY → RECOVER` loop.
+Atlas Browser is a real Chromium-powered AI browser built with **Playwright**, **CDP live screencast streaming**, **Express + WebSocket**, **React 19 + TypeScript + Tailwind CSS**, an **MCP (Model Context Protocol) server** with 22 validated Atlas tools, and a Gemini-powered autonomous browser agent running the `OBSERVE → PLAN → ACT → VERIFY → RECOVER` loop.
 
 ## Repository Structure
 
@@ -13,8 +13,9 @@ Atlas Browser is a real Chromium-powered AI browser built with **Playwright**, *
 │   └── types.ts               # Shared TypeScript contracts (tabs, media, MCP, agent, tests)
 ├── server/
 │   ├── browserManager.ts      # Real Playwright Chromium engine, sessions, tabs, CDP screencast
+│   ├── officialChromeMcp.ts   # Optional official Chrome DevTools MCP stdio provider
 │   ├── mediaController.ts     # Real HTML5 & YouTube playback inspection & controls
-│   ├── mcpServer.ts           # MCP JSON-RPC 2.0 server & 19 Zod-validated browser tools
+│   ├── mcpServer.ts           # MCP JSON-RPC 2.0 server & 22 Zod-validated Atlas browser tools
 │   ├── aiAgent.ts             # Autonomous Gemini browser agent with safety confirmations
 │   ├── sandbox.ts             # Deterministic HTML5 test fixtures & ffmpeg VP8/Opus video
 │   ├── security.ts            # URL/SSRF validation, path confinement, redaction, sensitive-action checks
@@ -76,7 +77,7 @@ The official server starts Chrome when a tool requiring a browser is first calle
 1. Close the Chrome instance you want to use, then start a dedicated Chrome profile with remote debugging enabled. On Windows PowerShell:
 
    ```powershell
-   & "$env:ProgramFiles\\Google\\Chrome\\Application\\chrome.exe" --remote-debugging-port=9222 --user-data-dir="$env:LOCALAPPDATA\\Atlas\\ChromeDevToolsProfile"
+   & "$env:ProgramFiles\Google\Chrome\Application\chrome.exe" --remote-debugging-port=9222 --user-data-dir="$env:LOCALAPPDATA\Atlas\ChromeDevToolsProfile"
    ```
 
    On macOS:
@@ -93,6 +94,12 @@ These JSON files are local stdio MCP client configurations. They are not remote 
 
 Official project: https://github.com/ChromeDevTools/chrome-devtools-mcp
 
+### In-app provider controls
+
+The Atlas Settings panel can explicitly select Atlas-managed Playwright Chromium, let the official Chrome DevTools MCP launch its own browser, or connect that MCP server to a dedicated Chrome profile at `http://127.0.0.1:9222`. The official server is started on demand with `npx`; its discovered tools are exposed through Atlas with the `chrome_devtools_` prefix, retaining the official descriptions and input schemas without colliding with Atlas tools. Use the MCP panel to inspect and call the tools actually discovered by the server.
+
+The provider controls and stdio process are restricted to loopback requests. For an external MCP provider, Atlas reports browser process/version/tab information as unknown unless the official server provides it; an MCP connection is not represented as proof that Chrome is running. Atlas's existing visual viewport and Gemini agent continue to use Atlas-managed Playwright sessions and do not silently switch to Chrome MCP. Atlas currently has no Electron desktop shell.
+
 ## Atlas MCP Integration
 
 Atlas exposes a stateless **MCP Streamable HTTP** endpoint:
@@ -100,8 +107,9 @@ Atlas exposes a stateless **MCP Streamable HTTP** endpoint:
 - **Primary endpoint:** `https://YOUR-ATLAS-HOST/mcp`
 - **Transport:** HTTP POST with JSON-RPC 2.0; JSON responses. The legacy `/api/mcp` path remains available.
 - **Methods:** `initialize`, `notifications/initialized`, `ping`, `tools/list`, `tools/call`.
+- **Tool list:** Atlas's tools remain available; discovered Chrome DevTools MCP tools are included with a `chrome_devtools_` prefix while the provider is connected.
 - **SSE:** Server-initiated GET/SSE streams are not implemented; GET returns HTTP 405.
-- **Authentication:** Set a long random `ATLAS_MCP_TOKEN`; clients must send `Authorization: Bearer <token>`. Do not expose the endpoint without authentication on a public deployment.
+- **Authentication:** A long random `ATLAS_MCP_TOKEN` is required; the endpoint returns HTTP 503 until configured, and clients must send `Authorization: Bearer <token>`. Never expose the endpoint without authentication on a public deployment.
 - **Session model:** Stateless MCP transport; browser sessions are selected explicitly by each tool's `sessionId` argument.
 
 Example smoke test after deployment:

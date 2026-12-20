@@ -167,6 +167,7 @@ export class BrowserManager extends EventEmitter {
       chromiumAvailable: Boolean(this.getChromiumPath()) || hasBundledChromium(),
       chromiumPath: this.getChromiumPath(),
       browserConnected: this.isBrowserConnected(),
+      browserVersion: this.browser?.isConnected() ? this.browser.version() : null,
       activeSessions: this.sessions.size,
       activeTabs: tabCount,
     };
