@@ -1620,6 +1620,30 @@ export class BrowserManager extends EventEmitter {
     }
   }
 
+  async closeSession(rawSessionId: string): Promise<ActionResult<{ closed: boolean }>> {
+    const reqId = createRequestId('session_close');
+    const start = Date.now();
+    let sessionId: string;
+    try {
+      sessionId = safeSessionId(rawSessionId);
+    } catch (err) {
+      return this.failResult(reqId, 'close_session', start, 'INVALID_SESSION_ID', err, 'Use a valid Atlas session ID.');
+    }
+    const session = this.sessions.get(sessionId);
+    if (!session) {
+      return { ok: true, requestId: reqId, action: 'close_session', durationMs: Date.now() - start, data: { closed: false }, verified: true };
+    }
+    if (session.persistTimer) {
+      clearTimeout(session.persistTimer);
+      session.persistTimer = null;
+    }
+    await this.persistSession(session);
+    for (const tab of session.tabs.values()) this.cleanupTab(tab);
+    this.sessions.delete(sessionId);
+    await session.context.close().catch(() => {});
+    return { ok: true, requestId: reqId, action: 'close_session', durationMs: Date.now() - start, data: { closed: true }, verified: true };
+  }
+
   async shutdown(): Promise<void> {
     if (this.shuttingDown) return;
     this.shuttingDown = true;

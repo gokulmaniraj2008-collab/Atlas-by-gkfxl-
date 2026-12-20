@@ -14,8 +14,9 @@
     "lint": "tsc --noEmit",
     "test:atlas": "tsx server/runTestsCli.ts",
     "test:chromium": "tsx tests/chromium-smoke.ts",
-    "test:desktop": "npm run build && node --import tsx --test tests/desktop-security.test.mjs tests/provider-agent-tools.test.ts tests/desktop-server.test.ts",
-    "test:chrome-mcp:live": "node --import tsx --test tests/chrome-mcp-live-smoke.test.ts"
+    "test:desktop": "npm run build && node --import tsx --test tests/desktop-security.test.mjs tests/provider-agent-tools.test.ts tests/desktop-server.test.ts tests/local-browser-provider.test.ts tests/provider-registry.test.ts && npm run test:orchestrator",
+    "test:chrome-mcp:live": "node --import tsx --test tests/chrome-mcp-live-smoke.test.ts",
+    "test:orchestrator": "node --import tsx --test tests/browser-orchestrator.test.ts"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",

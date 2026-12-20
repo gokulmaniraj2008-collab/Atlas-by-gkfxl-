@@ -422,6 +422,10 @@ export async function startServer(options: AtlasServerOptions = {}) {
   });
 
   app.post('/api/mcp/call', async (req, res) => {
+    if (!isLoopbackRequest(req)) {
+      res.status(403).json({ ok: false, error: 'MCP tool execution is available only to local clients.' });
+      return;
+    }
     const name = String(req.body?.name || '');
     if (name.startsWith(CHROME_DEVTOOLS_TOOL_PREFIX) && !isLoopbackRequest(req)) {
       res.status(403).json({ ok: false, error: 'Chrome DevTools MCP tools are available only to local clients.' });
@@ -434,11 +438,13 @@ export async function startServer(options: AtlasServerOptions = {}) {
 
   // AI Browser Agent endpoints
   app.get('/api/agent/latest', (req, res) => {
+    if (!isLoopbackRequest(req)) { res.status(403).json({ ok: false, error: 'AI agent access is available only to local clients.' }); return; }
     const sessionId = safeSessionId(String(req.query.sessionId || 'default'));
     res.json({ ok: true, run: aiAgent.getLatestRun(sessionId) });
   });
 
   app.post('/api/agent/run', async (req, res) => {
+    if (!isLoopbackRequest(req)) { res.status(403).json({ ok: false, error: 'AI agent access is available only to local clients.' }); return; }
     try {
       const sessionId = safeSessionId(String(req.body?.sessionId || 'default'));
       const tabId = typeof req.body?.tabId === 'string' ? req.body.tabId : undefined;
@@ -455,11 +461,13 @@ export async function startServer(options: AtlasServerOptions = {}) {
   });
 
   app.post('/api/agent/cancel', (req, res) => {
+    if (!isLoopbackRequest(req)) { res.status(403).json({ ok: false, error: 'AI agent access is available only to local clients.' }); return; }
     const runId = String(req.body?.runId || '');
     res.json({ ok: aiAgent.cancelRun(runId) });
   });
 
   app.post('/api/agent/confirm', (req, res) => {
+    if (!isLoopbackRequest(req)) { res.status(403).json({ ok: false, error: 'AI agent access is available only to local clients.' }); return; }
     const runId = String(req.body?.runId || '');
     const confirmationId = String(req.body?.confirmationId || '');
     const approved = Boolean(req.body?.approved);
