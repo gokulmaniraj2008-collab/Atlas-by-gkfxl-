@@ -235,4 +235,5 @@ export interface McpToolDefinition {
     properties: Record<string, unknown>;
     required?: string[];
   };
+  _meta?: Record<string, unknown>;
 }
