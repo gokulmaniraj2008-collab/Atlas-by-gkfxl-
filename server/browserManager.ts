@@ -1362,43 +1362,52 @@ export class BrowserManager extends EventEmitter {
       const tab = this.getTab(session.id, tabId);
       if (!tab) throw new Error('No active tab found.');
       if (tab.page.isClosed()) throw new Error('The tab has closed; reopen it before taking a screenshot.');
-      // A cached CDP session can detach when Chromium swaps renderers; create a fresh attachment.
-      const cdp = await session.context.newCDPSession(tab.page);
+      // Prefer CDP for speed, but fall back to Playwright when Chromium refuses a CDP capture.
+      let base64: string;
+      let dimensions = tab.info.viewport;
+      let cdp: CDPSession | null = null;
       try {
+        cdp = await session.context.newCDPSession(tab.page);
         const params: Record<string, unknown> = {
-          format: 'jpeg',
-          quality: 82,
-          fromSurface: true,
-          captureBeyondViewport: fullPage,
+          format: 'jpeg', quality: 82, fromSurface: true, captureBeyondViewport: fullPage,
         };
         if (fullPage) {
           const metrics = await cdp.send('Page.getLayoutMetrics');
           const size = metrics.cssContentSize || metrics.contentSize;
           if (size?.width && size?.height) {
             params.clip = { x: 0, y: 0, width: size.width, height: size.height, scale: 1 };
+            dimensions = { ...dimensions, width: size.width, height: size.height };
           }
         }
         const captured = await cdp.send('Page.captureScreenshot', params) as { data?: string };
         if (!captured.data) throw new Error('Chromium returned an empty screenshot.');
-        const dimensions = fullPage
-          ? await tab.page.evaluate(() => ({ width: document.documentElement.scrollWidth, height: document.documentElement.scrollHeight })).catch(() => tab.info.viewport)
-          : tab.info.viewport;
-        return {
-          ok: true,
-          requestId: reqId,
-          action: 'screenshot',
-          durationMs: Date.now() - start,
-          data: {
-            mimeType: 'image/jpeg',
-            base64: captured.data,
-            width: dimensions.width,
-            height: dimensions.height,
-          },
-          verified: captured.data.length > 500,
-        };
+        base64 = captured.data;
+      } catch (cdpError) {
+        log('warn', 'screenshot.cdp_fallback', {
+          tabId: tab.id,
+          error: cdpError instanceof Error ? cdpError.message : String(cdpError),
+        });
+        const image = await tab.page.screenshot({
+          type: 'jpeg', quality: 82, fullPage, timeout: 8000, animations: 'disabled',
+        });
+        base64 = image.toString('base64');
+        if (fullPage) {
+          dimensions = await tab.page.evaluate(() => ({
+            width: document.documentElement.scrollWidth,
+            height: document.documentElement.scrollHeight,
+          })).catch(() => dimensions);
+        }
       } finally {
-        await cdp.detach().catch(() => {});
+        if (cdp) await cdp.detach().catch(() => {});
       }
+      return {
+        ok: true,
+        requestId: reqId,
+        action: 'screenshot',
+        durationMs: Date.now() - start,
+        data: { mimeType: 'image/jpeg', base64, width: dimensions.width, height: dimensions.height },
+        verified: base64.length > 500,
+      };
     } catch (err) {
       return this.failResult(reqId, 'screenshot', start, 'SCREENSHOT_FAILED', err, 'Ensure the tab is open and not crashed.');
     }
