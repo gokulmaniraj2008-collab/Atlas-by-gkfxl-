@@ -292,28 +292,28 @@ export class BrowserManager extends EventEmitter {
       hasTouch: vp.isMobile,
       acceptDownloads: true,
       storageState,
-      userAgent: vp.isMobile
-        ? 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1 AtlasBrowser/1.0'
-        : 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 AtlasBrowser/1.0',
-      locale: 'en-US',
+       locale: 'en-US',
     });
 
-    // Privacy tracker blocking (opt-in via preferences)
-    await context.route('**/*', async (route) => {
-      try {
-        const reqUrl = route.request().url();
-        if (store.getPreferences().blockTrackers && reqUrl.startsWith('http')) {
-          const host = new URL(reqUrl).hostname.toLowerCase();
-          if (TRACKER_DOMAINS.some((d) => host === d || host.endsWith(`.${d}`))) {
-            await route.abort();
-            return;
+    // Avoid routing every network request unless tracker blocking is enabled.
+    // This reduces latency and avoids interfering with media-heavy pages.
+    if (prefs.blockTrackers) {
+      await context.route('**/*', async (route) => {
+        try {
+          const reqUrl = route.request().url();
+          if (reqUrl.startsWith('http')) {
+            const host = new URL(reqUrl).hostname.toLowerCase();
+            if (TRACKER_DOMAINS.some((d) => host === d || host.endsWith(`.${d}`))) {
+              await route.abort();
+              return;
+            }
           }
+          await route.continue();
+        } catch {
+          // page might have closed mid-route
         }
-        await route.continue();
-      } catch {
-        // page might have closed mid-route
-      }
-    });
+      });
+    }
 
     const session: ManagedSession = {
       id: sessionId,
@@ -938,8 +938,9 @@ export class BrowserManager extends EventEmitter {
       tab.info.progress = 100;
       tab.info.redirectChain = redirects;
       this.pushHistory(tab, displayUrl);
-      await this.refreshHistoryState(tab);
-      await this.refreshVideoState(session, tab);
+      // Keep navigation responsive; these renderer probes are best-effort only.
+      void this.refreshHistoryState(tab).then(() => this.emitTabUpdate(session)).catch(() => {});
+      void this.refreshVideoState(session, tab).catch(() => {});
       this.emitTabUpdate(session);
       this.schedulePersistSession(session);
 
@@ -1108,11 +1109,15 @@ export class BrowserManager extends EventEmitter {
       tab.info.progress = 30;
       tab.info.error = null;
       this.emitTabUpdate(session);
-      await tab.page.reload({ waitUntil: 'domcontentloaded', timeout: 25000 });
+      await tab.page.reload({ waitUntil: 'commit', timeout: 12000 });
       tab.info.isLoading = false;
       tab.info.progress = 100;
-      tab.info.title = (await tab.page.title().catch(() => '')) || tab.info.url;
-      await this.refreshVideoState(session, tab);
+      tab.info.url = tab.page.url();
+      tab.info.title = await Promise.race([
+        tab.page.title().catch(() => ''),
+        new Promise<string>((resolve) => setTimeout(() => resolve(''), 1200)),
+      ]).then((value) => value || tab.info.url);
+      void this.refreshVideoState(session, tab).catch(() => {});
       this.emitTabUpdate(session);
       this.captureQuickFrame(session, tab).catch(() => {});
       return { ok: true, requestId: reqId, action: 'reload', durationMs: Date.now() - start, data: { url: tab.info.url, title: tab.info.title }, verified: true };
@@ -1356,13 +1361,9 @@ export class BrowserManager extends EventEmitter {
       const session = await this.ensureSession(sessionId);
       const tab = this.getTab(session.id, tabId);
       if (!tab) throw new Error('No active tab found.');
-      // CDP capture avoids Playwright's document.fonts.ready wait, which can hang on remote pages.
-      let cdp = tab.cdp;
-      let ownsCdp = false;
-      if (!cdp) {
-        cdp = await session.context.newCDPSession(tab.page);
-        ownsCdp = true;
-      }
+      if (tab.page.isClosed()) throw new Error('The tab has closed; reopen it before taking a screenshot.');
+      // A cached CDP session can detach when Chromium swaps renderers; create a fresh attachment.
+      const cdp = await session.context.newCDPSession(tab.page);
       try {
         const params: Record<string, unknown> = {
           format: 'jpeg',
@@ -1396,7 +1397,7 @@ export class BrowserManager extends EventEmitter {
           verified: captured.data.length > 500,
         };
       } finally {
-        if (ownsCdp) await cdp.detach().catch(() => {});
+        await cdp.detach().catch(() => {});
       }
     } catch (err) {
       return this.failResult(reqId, 'screenshot', start, 'SCREENSHOT_FAILED', err, 'Ensure the tab is open and not crashed.');
