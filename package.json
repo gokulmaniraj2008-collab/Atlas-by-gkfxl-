@@ -14,7 +14,7 @@
     "lint": "tsc --noEmit",
     "test:atlas": "tsx server/runTestsCli.ts",
     "test:chromium": "tsx tests/chromium-smoke.ts",
-    "test:desktop": "npm run build && node --import tsx --test tests/desktop-security.test.mjs tests/provider-agent-tools.test.ts tests/desktop-server.test.ts",
+    "test:desktop": "npm run build && node --import tsx --test tests/desktop-security.test.mjs tests/provider-agent-tools.test.ts tests/desktop-server.test.ts tests/local-browser-provider.test.ts",
     "test:chrome-mcp:live": "node --import tsx --test tests/chrome-mcp-live-smoke.test.ts"
   },
   "dependencies": {
