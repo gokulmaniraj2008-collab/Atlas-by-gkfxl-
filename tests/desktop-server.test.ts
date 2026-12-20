@@ -46,4 +46,20 @@ test('desktop backend binds locally, reports truthful state, and requires MCP au
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} }),
   });
   assert.equal(remoteMcp.status, 503);
+
+  // Legacy helper endpoints must not bypass the same-origin protection just
+  // because their path begins with /api/mcp.
+  const localTools = await fetch(`${origin}/api/mcp/tools`);
+  assert.equal(localTools.status, 200);
+  const crossOriginTools = await fetch(`${origin}/api/mcp/tools`, {
+    headers: { Origin: 'https://attacker.example' },
+  });
+  assert.equal(crossOriginTools.status, 403);
+
+  const crossOriginCall = await fetch(`${origin}/api/mcp/call`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Origin: 'https://attacker.example' },
+    body: JSON.stringify({ name: 'browser_get_state', arguments: { sessionId: 'default' } }),
+  });
+  assert.equal(crossOriginCall.status, 403);
 });
