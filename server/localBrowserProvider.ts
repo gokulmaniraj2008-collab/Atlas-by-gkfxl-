@@ -145,6 +145,12 @@ export class LocalBrowserProvider implements BrowserProvider {
         case 'press': return fromAction(await this.manager.pressKey(sessionId, tabId, str('key')));
         case 'extract': return fromAction(await this.manager.extract(sessionId, tabId, str('selector', 'body')));
         case 'screenshot': return fromAction(await this.manager.screenshot(sessionId, tabId, a.fullPage === true));
+        case 'state': {
+          const tabs = await this.listTabs(principal, sessionId);
+          const observation = await this.observe(principal, sessionId, tabId);
+          if (!tabs.ok || !observation.ok) return failure('LOCAL_STATE_FAILED', 'Could not read local browser state.');
+          return { ok: true, verified: true, result: { ...tabs.result, observation: observation.result } };
+        }
         default: return failure('UNSUPPORTED_ACTION', 'The local provider does not implement action: ' + action.name);
       }
     } catch (error) {
