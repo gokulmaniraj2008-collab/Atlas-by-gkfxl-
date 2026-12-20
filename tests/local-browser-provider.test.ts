@@ -46,3 +46,14 @@ test('local provider maps navigation, observation and supported actions', async 
   assert.equal(unsupported.ok,false);
   assert.equal(unsupported.error?.code,'UNSUPPORTED_ACTION');
 });
+
+test('AI agent can claim its already-open desktop session for provider-routed actions', async () => {
+  const manager=createFakeManager();
+  const provider=new LocalBrowserProvider(manager as any);
+  await manager.ensureSession('default');
+  await provider.claimExistingSession(principalA,'default');
+  assert.equal(provider.ownsSession(principalA,'default'),true);
+  assert.equal(provider.ownsSession(principalB,'default'),false);
+  const action=await provider.execute(principalA,'default',undefined,{name:'back',args:{}});
+  assert.equal(action.ok,true);
+});
