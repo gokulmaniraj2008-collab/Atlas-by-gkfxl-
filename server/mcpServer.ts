@@ -138,7 +138,7 @@ export const MCP_TOOLS: McpToolDefinition[] = [
       properties: {
         sessionId: { type: 'string' },
         tabId: { type: 'string' },
-        action: { type: 'string', enum: ['navigate', 'back', 'forward', 'reload', 'newTab', 'closeTab', 'switchTab', 'click', 'type', 'fill', 'select', 'hover', 'scroll', 'press', 'wait', 'extract', 'screenshot', 'download', 'upload'] },
+        action: { type: 'string', enum: ['navigate', 'back', 'forward', 'reload', 'newTab', 'closeTab', 'switchTab', 'click', 'type', 'fill', 'select', 'hover', 'scroll', 'press', 'wait', 'extract', 'screenshot', 'download', 'upload', 'state'] },
         args: { type: 'object', additionalProperties: true },
       },
       required: ['sessionId', 'action'],
@@ -467,7 +467,7 @@ const schemas: Record<string, z.ZodTypeAny> = {
   browser_provider_action: z.object({
     sessionId: z.string().min(1),
     tabId: z.string().optional(),
-    action: z.enum(['navigate', 'back', 'forward', 'reload', 'newTab', 'closeTab', 'switchTab', 'click', 'type', 'fill', 'select', 'hover', 'scroll', 'press', 'wait', 'extract', 'screenshot', 'download', 'upload']),
+    action: z.enum(['navigate', 'back', 'forward', 'reload', 'newTab', 'closeTab', 'switchTab', 'click', 'type', 'fill', 'select', 'hover', 'scroll', 'press', 'wait', 'extract', 'screenshot', 'download', 'upload', 'state']),
     args: z.record(z.string(), z.unknown()).optional().default({}),
   }),
   browser_navigate: BaseArgs.extend({ url: z.string().min(1) }),
