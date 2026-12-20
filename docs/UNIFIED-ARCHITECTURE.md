@@ -65,3 +65,7 @@ The branch now contains first-generation local and cloud adapters, registries, p
 - Desktop provider session and action MCP tools now route through this orchestrator. The desktop registry currently contains only the local adapter; selecting `cloud` from this separate process correctly fails closed because no authenticated cloud RPC adapter is registered.
 - `tests/browser-orchestrator.test.ts` covers explicit selection, unavailable providers, and invalid start URLs and is included in `test:desktop`.
 - This is a consistent orchestration boundary in each repository, not yet a shared cross-process coordinator or session migration system.
+
+
+## Session routing hardening
+- The desktop orchestrator now binds created sessions to the creating provider and principal in process memory; later actions and close operations enforce that binding and reject mismatched owners or provider overrides. This mapping is process-local and is not a durable cross-deployment session directory.
