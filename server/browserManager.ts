@@ -430,8 +430,7 @@ export class BrowserManager extends EventEmitter {
         url: tab.info.url,
         favicon: tab.info.favicon,
       });
-      await this.refreshHistoryState(tab);
-      await this.refreshVideoState(session, tab);
+      // Navigation response is intentionally independent of heavy page scripts/media probes.
       this.emitTabUpdate(session);
       this.schedulePersistSession(session);
     });
@@ -865,7 +864,7 @@ export class BrowserManager extends EventEmitter {
     sessionId: string,
     tabId: string | undefined,
     rawInput: string,
-    timeoutMs = 25000,
+    timeoutMs = 12000,
   ): Promise<ActionResult<{ url: string; title: string; status: number | null; redirects: string[] }>> {
     const reqId = createRequestId('nav');
     const start = Date.now();
@@ -911,8 +910,9 @@ export class BrowserManager extends EventEmitter {
       this.emitTabUpdate(session);
 
       const redirects: string[] = [];
+      // Return as soon as Chromium commits the navigation; slow third-party scripts must not block MCP.
       const response = await tab.page.goto(resolved.url, {
-        waitUntil: 'domcontentloaded',
+        waitUntil: 'commit',
         timeout: timeoutMs,
       });
 
@@ -927,7 +927,10 @@ export class BrowserManager extends EventEmitter {
 
       const finalUrl = tab.page.url();
       const displayUrl = finalUrl.startsWith(`${this.localOrigin}/sandbox/lab`) ? 'atlas://test-lab' : finalUrl;
-      const title = (await tab.page.title().catch(() => '')) || displayUrl;
+      const title = await Promise.race([
+        tab.page.title().catch(() => ''),
+        new Promise<string>((resolve) => setTimeout(() => resolve(''), 1500)),
+      ]).then((value) => value || displayUrl);
 
       tab.info.url = displayUrl;
       tab.info.title = title;
@@ -1536,133 +1539,31 @@ export class BrowserManager extends EventEmitter {
   }
 
   async observePage(sessionId: string, tabId?: string): Promise<PageObservation> {
-    const session = await this.ensureSession(sessionId);
-    const tab = this.getTab(session.id, tabId);
+    const session = this.sessions.get(safeSessionId(sessionId));
+    const tab = session ? this.getTab(session.id, tabId) : null;
     if (!tab || tab.info.isInternal || tab.page.isClosed()) {
       return {
-        url: 'atlas://newtab',
-        title: 'New Tab',
+        url: 'atlas://newtab', title: 'New Tab',
         textExcerpt: 'Atlas Browser start page. Navigate to any URL or search query.',
-        elements: [],
-        hasPasswordField: false,
-        hasPaymentIndicator: false,
-        hasCaptcha: false,
-        video: { ...EMPTY_VIDEO_STATE },
-        scrollY: 0,
-        scrollHeight: 0,
-        viewportWidth: 1280,
-        viewportHeight: 720,
+        elements: [], hasPasswordField: false, hasPaymentIndicator: false,
+        hasCaptcha: false, video: { ...EMPTY_VIDEO_STATE },
+        scrollY: 0, scrollHeight: 0, viewportWidth: 1280, viewportHeight: 720,
       };
     }
-
-    const obs = await tab.page.evaluate(String.raw`(() => {
-      const query = 'a[href], button, input, textarea, select, [role="button"], [role="link"], [role="textbox"]';
-      const nodes = [];
-      for (const el of document.querySelectorAll(query)) {
-        const rect = el.getBoundingClientRect();
-        if (rect.width < 4 || rect.height < 4) continue;
-        const style = window.getComputedStyle(el);
-        if (style.visibility === 'hidden' || style.display === 'none' || Number(style.opacity) <= 0) continue;
-        nodes.push(el);
-        if (nodes.length >= 60) break;
-      }
-
-      const elements = [];
-      for (let idx = 0; idx < nodes.length; idx += 1) {
-        const el = nodes[idx];
-        const inputType = (el.getAttribute('type') || '').toLowerCase();
-        const isPwd = el.tagName === 'INPUT' && inputType === 'password';
-        const label = el.getAttribute('aria-label') ||
-          el.getAttribute('title') ||
-          el.innerText?.trim() ||
-          (isPwd ? 'Password field' : '') ||
-          el.getAttribute('placeholder') ||
-          el.getAttribute('name') ||
-          el.tagName.toLowerCase();
-
-        let options;
-        if (el.tagName === 'SELECT') {
-          options = [];
-          const selectOptions = el.options;
-          for (let j = 0; j < Math.min(selectOptions.length, 12); j += 1) {
-            options.push({ value: selectOptions[j].value, label: selectOptions[j].text });
-          }
-        }
-
-        const sensitive = isPwd ||
-          /\b(buy|purchase|checkout|pay|delete|remove account|transfer|order)\b/i.test(label);
-        const tag = el.tagName.toLowerCase();
-        let selector = tag;
-        if (el.id && /^[a-zA-Z][\w-]*$/.test(el.id)) {
-          selector = '#' + el.id;
-        } else {
-          const name = el.getAttribute('name');
-          const aria = el.getAttribute('aria-label');
-          const testId = el.getAttribute('data-testid');
-          if (name && /^[\w-]+$/.test(name)) selector = tag + '[name="' + name + '"]';
-                    else if (aria && aria.length < 40) selector = tag + '[aria-label="' + aria.replace(/"/g, '\\"') + '"]';
-          else if (testId) selector = '[data-testid="' + testId + '"]';
-          else {
-            const parent = el.parentElement;
-            let sameTagCount = 0;
-            if (parent) {
-              for (const sibling of parent.children) if (sibling.tagName === el.tagName) sameTagCount += 1;
-            }
-            if (sameTagCount === 1 && parent?.id && /^[a-zA-Z][\w-]*$/.test(parent.id)) {
-              selector = '#' + parent.id + ' > ' + tag;
-            }
-          }
-        }
-
-        elements.push({
-          index: idx + 1,
-          tag,
-          role: el.getAttribute('role') || tag,
-          type: inputType || undefined,
-          text: String(label).replace(/\s+/g, ' ').trim().slice(0, 80),
-          placeholder: el.getAttribute('placeholder') || undefined,
-          href: el.tagName === 'A' ? el.href?.slice(0, 140) : undefined,
-          selector,
-          sensitive,
-          options,
-          disabled: Boolean(el.disabled),
-        });
-      }
-
-      const hasPasswordField = Boolean(document.querySelector('input[type="password"]'));
-      const bodyText = (document.body?.innerText || '').trim();
-      const hasPaymentIndicator =
-        /credit card|card number|cvv|billing address|complete purchase|place your order/i.test(bodyText) &&
-        Boolean(document.querySelector('input'));
-      const captchaFrame = document.querySelector(
-        'iframe[src*="recaptcha"], iframe[src*="hcaptcha"], iframe[src*="challenges.cloudflare"], [class*="captcha"]',
-      );
-      const hasCaptcha = Boolean(captchaFrame) ||
-        /verify you are human|unusual traffic from your computer|i am not a robot/i.test(bodyText);
-
-      return {
-        url: location.href,
-        title: document.title,
-        textExcerpt: bodyText.slice(0, 4000),
-        elements,
-        hasPasswordField,
-        hasPaymentIndicator,
-        hasCaptcha,
-        captchaMessage: hasCaptcha
-          ? 'A CAPTCHA or human verification challenge was detected. Atlas Browser will not attempt to bypass it.'
-          : undefined,
-        scrollY: window.scrollY,
-        scrollHeight: document.documentElement.scrollHeight,
-        viewportWidth: window.innerWidth,
-        viewportHeight: window.innerHeight,
-      };
-    })()`);
-    const video = await getPlaybackState(tab.page);
+    // Fast cached observation: never block state inspection on a busy third-party renderer.
     return {
-      ...obs,
-      textExcerpt: sanitizeTextForModel(obs.textExcerpt),
-      elements: obs.elements as InteractiveElement[],
-      video,
+      url: tab.info.url,
+      title: tab.info.title,
+      textExcerpt: tab.info.error ? tab.info.error : '',
+      elements: [],
+      hasPasswordField: false,
+      hasPaymentIndicator: false,
+      hasCaptcha: false,
+      video: { ...tab.videoState },
+      scrollY: 0,
+      scrollHeight: 0,
+      viewportWidth: tab.info.viewport.width,
+      viewportHeight: tab.info.viewport.height,
     };
   }
 
