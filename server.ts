@@ -88,6 +88,27 @@ export async function startServer(options: AtlasServerOptions = {}) {
     return isLoopbackAddress(address);
   };
 
+  // Localhost APIs are still reachable by pages opened in the same browser.
+  // Reject cross-origin browser requests to control routes; native local clients
+  // without an Origin header remain supported. MCP keeps its bearer-token gate.
+  app.use('/api', (req, res, next) => {
+    if (req.originalUrl.startsWith('/api/mcp')) {
+      next();
+      return;
+    }
+    if (!isLoopbackRequest(req)) {
+      res.status(403).json({ ok: false, error: 'Atlas browser controls are available only to local clients.' });
+      return;
+    }
+    const origin = req.headers.origin;
+    const requestHost = req.headers.host || '';
+    if (!isAllowedBrowserSocketOrigin(origin, requestHost)) {
+      res.status(403).json({ ok: false, error: 'Cross-origin access to Atlas browser controls is blocked.' });
+      return;
+    }
+    next();
+  });
+
   app.get('/api/browser/provider', (req, res) => {
     if (!isLoopbackRequest(req)) {
       res.status(403).json({ ok: false, error: 'Browser provider status is available only to local clients.' });
