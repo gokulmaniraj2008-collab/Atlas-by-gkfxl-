@@ -35,3 +35,14 @@ test('desktop shell allows only same-origin navigation', () => {
   assert.equal(isAllowedNavigation('file:///etc/passwd', origin), false);
   assert.equal(isAllowedNavigation('not a url', origin), false);
 });
+
+test('browser control sockets accept only loopback clients and same-origin local browser pages', () => {
+  assert.equal(isLoopbackAddress('127.0.0.1'), true);
+  assert.equal(isLoopbackAddress('::1'), true);
+  assert.equal(isLoopbackAddress('::ffff:127.0.0.1'), true);
+  assert.equal(isLoopbackAddress('192.168.1.20'), false);
+  assert.equal(isAllowedBrowserSocketOrigin('http://127.0.0.1:43129', '127.0.0.1:43129'), true);
+  assert.equal(isAllowedBrowserSocketOrigin('http://evil.example', '127.0.0.1:43129'), false);
+  assert.equal(isAllowedBrowserSocketOrigin('http://127.0.0.1:43128', '127.0.0.1:43129'), false);
+  assert.equal(isAllowedBrowserSocketOrigin(undefined, '127.0.0.1:43129'), true);
+});
