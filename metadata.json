@@ -1,0 +1,6 @@
+{
+  "name": "Atlas Browser",
+  "description": "A real Chromium-powered AI browser by Engineering Atlas with live interactive rendering, video playback, MCP tool integration, and autonomous browser automation.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

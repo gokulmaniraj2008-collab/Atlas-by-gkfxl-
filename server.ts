@@ -1,0 +1,495 @@
+import 'dotenv/config';
+import fs from 'node:fs';
+import http from 'node:http';
+import path from 'node:path';
+import express from 'express';
+import { WebSocketServer, WebSocket } from 'ws';
+import { z } from 'zod';
+import { createServer as createViteServer } from 'vite';
+import type { HealthStatus, ViewportPreset } from './shared/types.ts';
+import { aiAgent } from './server/aiAgent.ts';
+import { browserManager } from './server/browserManager.ts';
+import { createRequestId, log } from './server/logger.ts';
+import { executeMcpTool, handleMcpJsonRpc, MCP_TOOLS } from './server/mcpServer.ts';
+import { createSandboxRouter, ensureSampleVideo } from './server/sandbox.ts';
+import { safeResolveInside, safeSessionId } from './server/security.ts';
+import { DOWNLOADS_DIR, store } from './server/store.ts';
+import { runTestSuite } from './server/testRunner.ts';
+
+const PORT = Number(process.env.PORT || 3000);
+const isProd = process.env.NODE_ENV === 'production';
+
+async function startServer() {
+  const app = express();
+  app.set('trust proxy', 1);
+  app.use(express.json({ limit: '4mb' }));
+
+  // Attach request ID to every HTTP request
+  app.use((req, res, next) => {
+    const reqId = (req.headers['x-request-id'] as string) || createRequestId('http');
+    res.setHeader('X-Request-Id', reqId);
+    (req as express.Request & { requestId?: string }).requestId = reqId;
+    next();
+  });
+
+  // Serve deterministic Chromium verification fixtures (/sandbox/*)
+  app.use('/sandbox', createSandboxRouter());
+
+  const localOrigin = `http://127.0.0.1:${PORT}`;
+  browserManager.setLocalOrigin(localOrigin);
+
+  // Health & diagnostics endpoint
+  app.get('/api/health', (_req, res) => {
+    const stats = browserManager.getStats();
+    const health: HealthStatus = {
+      status: stats.chromiumAvailable ? 'ok' : 'degraded',
+      uptimeMs: stats.uptimeMs,
+      chromiumAvailable: stats.chromiumAvailable,
+      chromiumPath: stats.chromiumPath,
+      browserConnected: stats.browserConnected,
+      activeSessions: stats.activeSessions,
+      activeTabs: stats.activeTabs,
+      geminiConfigured: Boolean(process.env.GEMINI_API_KEY),
+      mcpToolsCount: MCP_TOOLS.length,
+      memoryMb: Math.round(process.memoryUsage().rss / 1024 / 1024),
+      timestamp: Date.now(),
+    };
+    res.json(health);
+  });
+
+  // Sessions & tabs
+  app.post('/api/session/init', async (req, res) => {
+    try {
+      const sessionId = safeSessionId(String(req.body?.sessionId || 'default'));
+      await browserManager.ensureSession(sessionId);
+      const tabState = browserManager.getTabs(sessionId);
+      res.json({ ok: true, sessionId, ...tabState });
+    } catch (err) {
+      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.get('/api/tabs', async (req, res) => {
+    try {
+      const sessionId = safeSessionId(String(req.query.sessionId || 'default'));
+      await browserManager.ensureSession(sessionId);
+      res.json({ ok: true, sessionId, ...browserManager.getTabs(sessionId) });
+    } catch (err) {
+      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.post('/api/tabs', async (req, res) => {
+    const sessionId = safeSessionId(String(req.body?.sessionId || 'default'));
+    const url = typeof req.body?.url === 'string' ? req.body.url : 'atlas://newtab';
+    const result = await browserManager.createTab(sessionId, url);
+    res.status(result.ok ? 200 : 400).json(result);
+  });
+
+  app.post('/api/tabs/switch', async (req, res) => {
+    const sessionId = safeSessionId(String(req.body?.sessionId || 'default'));
+    const tabId = String(req.body?.tabId || '');
+    const result = await browserManager.switchTab(sessionId, tabId);
+    res.status(result.ok ? 200 : 400).json(result);
+  });
+
+  app.delete('/api/tabs/:tabId', async (req, res) => {
+    const sessionId = safeSessionId(String(req.query.sessionId || 'default'));
+    const result = await browserManager.closeTab(sessionId, req.params.tabId);
+    res.status(result.ok ? 200 : 400).json(result);
+  });
+
+  // Navigation & actions
+  app.post('/api/browser/navigate', async (req, res) => {
+    const sessionId = safeSessionId(String(req.body?.sessionId || 'default'));
+    const tabId = typeof req.body?.tabId === 'string' ? req.body.tabId : undefined;
+    const url = typeof req.body?.url === 'string' ? req.body.url : '';
+    const result = await browserManager.navigate(sessionId, tabId, url);
+    res.status(result.ok ? 200 : 400).json(result);
+  });
+
+  app.post('/api/browser/back', async (req, res) => {
+    const sessionId = safeSessionId(String(req.body?.sessionId || 'default'));
+    const result = await browserManager.goBack(sessionId, req.body?.tabId);
+    res.status(result.ok ? 200 : 400).json(result);
+  });
+
+  app.post('/api/browser/forward', async (req, res) => {
+    const sessionId = safeSessionId(String(req.body?.sessionId || 'default'));
+    const result = await browserManager.goForward(sessionId, req.body?.tabId);
+    res.status(result.ok ? 200 : 400).json(result);
+  });
+
+  app.post('/api/browser/reload', async (req, res) => {
+    const sessionId = safeSessionId(String(req.body?.sessionId || 'default'));
+    const result = await browserManager.reload(sessionId, req.body?.tabId);
+    res.status(result.ok ? 200 : 400).json(result);
+  });
+
+  app.post('/api/browser/viewport', async (req, res) => {
+    const schema = z.object({
+      sessionId: z.string().optional().default('default'),
+      tabId: z.string().optional(),
+      preset: z.enum(['desktop', 'laptop', 'tablet', 'mobile']),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ ok: false, error: 'Invalid viewport preset.' });
+      return;
+    }
+    const result = await browserManager.setViewport(
+      parsed.data.sessionId,
+      parsed.data.tabId,
+      parsed.data.preset as ViewportPreset,
+    );
+    res.status(result.ok ? 200 : 400).json(result);
+  });
+
+  app.post('/api/browser/screenshot', async (req, res) => {
+    const sessionId = safeSessionId(String(req.body?.sessionId || 'default'));
+    const result = await browserManager.screenshot(sessionId, req.body?.tabId, Boolean(req.body?.fullPage));
+    res.status(result.ok ? 200 : 400).json(result);
+  });
+
+  app.post('/api/browser/extract', async (req, res) => {
+    const sessionId = safeSessionId(String(req.body?.sessionId || 'default'));
+    const result = await browserManager.extract(sessionId, req.body?.tabId, req.body?.selector);
+    res.status(result.ok ? 200 : 400).json(result);
+  });
+
+  app.post('/api/browser/clear-session', async (req, res) => {
+    const sessionId = safeSessionId(String(req.body?.sessionId || 'default'));
+    const result = await browserManager.clearSessionData(sessionId);
+    res.status(result.ok ? 200 : 400).json(result);
+  });
+
+  // Media playback state & controls
+  app.get('/api/media/state', async (req, res) => {
+    const sessionId = safeSessionId(String(req.query.sessionId || 'default'));
+    const tabId = typeof req.query.tabId === 'string' ? req.query.tabId : undefined;
+    const result = await browserManager.getPlayback(sessionId, tabId);
+    res.json(result);
+  });
+
+  app.post('/api/media/control', async (req, res) => {
+    const schema = z.object({
+      sessionId: z.string().optional().default('default'),
+      tabId: z.string().optional(),
+      command: z.discriminatedUnion('type', [
+        z.object({ type: z.literal('play') }),
+        z.object({ type: z.literal('pause') }),
+        z.object({ type: z.literal('toggle') }),
+        z.object({ type: z.literal('seek'), time: z.number().min(0) }),
+        z.object({ type: z.literal('volume'), volume: z.number().min(0).max(1) }),
+        z.object({ type: z.literal('mute'), muted: z.boolean().optional() }),
+        z.object({ type: z.literal('rate'), rate: z.number().min(0.25).max(2) }),
+        z.object({ type: z.literal('fullscreen'), enter: z.boolean().optional() }),
+        z.object({ type: z.literal('captions'), enabled: z.boolean().optional() }),
+      ]),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ ok: false, error: 'Invalid media command payload.' });
+      return;
+    }
+    const result = await browserManager.controlMedia(
+      parsed.data.sessionId,
+      parsed.data.tabId,
+      parsed.data.command,
+    );
+    res.status(result.ok ? 200 : 400).json(result);
+  });
+
+  // Bookmarks, History, Downloads, Preferences
+  app.get('/api/bookmarks', (_req, res) => res.json({ ok: true, bookmarks: store.getBookmarks() }));
+  app.post('/api/bookmarks', (req, res) => {
+    const title = String(req.body?.title || '').trim();
+    const url = String(req.body?.url || '').trim();
+    if (!url) {
+      res.status(400).json({ ok: false, error: 'URL is required.' });
+      return;
+    }
+    const bookmark = store.addBookmark({
+      title: title || url,
+      url,
+      folder: typeof req.body?.folder === 'string' ? req.body.folder : 'Bookmarks',
+      favicon: typeof req.body?.favicon === 'string' ? req.body.favicon : undefined,
+    });
+    res.json({ ok: true, bookmark, bookmarks: store.getBookmarks() });
+  });
+  app.delete('/api/bookmarks/:id', (req, res) => {
+    store.removeBookmark(decodeURIComponent(req.params.id));
+    res.json({ ok: true, bookmarks: store.getBookmarks() });
+  });
+
+  app.get('/api/history', (_req, res) => res.json({ ok: true, history: store.getHistory() }));
+  app.delete('/api/history', (_req, res) => {
+    store.clearHistory();
+    res.json({ ok: true, history: [] });
+  });
+
+  app.get('/api/downloads', (_req, res) => res.json({ ok: true, downloads: store.getDownloads() }));
+  app.delete('/api/downloads', (_req, res) => {
+    store.clearDownloads();
+    res.json({ ok: true, downloads: [] });
+  });
+  app.get('/api/downloads/:id/file', (req, res) => {
+    const item = store.getDownload(req.params.id);
+    if (!item || !item.savedPath) {
+      res.status(404).json({ ok: false, error: 'Downloaded file not found.' });
+      return;
+    }
+    const resolved = safeResolveInside(DOWNLOADS_DIR, item.savedPath);
+    if (!resolved || !fs.existsSync(resolved)) {
+      res.status(404).json({ ok: false, error: 'File no longer exists on disk.' });
+      return;
+    }
+    res.download(resolved, item.filename);
+  });
+
+  app.get('/api/preferences', (_req, res) => res.json({ ok: true, preferences: store.getPreferences() }));
+  app.patch('/api/preferences', (req, res) => {
+    const schema = z.object({
+      theme: z.enum(['dark', 'light', 'system']).optional(),
+      searchEngine: z.enum(['google', 'duckduckgo', 'bing', 'brave']).optional(),
+      homepage: z.string().optional(),
+      blockTrackers: z.boolean().optional(),
+      blockPopups: z.boolean().optional(),
+      requireConfirmationForSensitive: z.boolean().optional(),
+      persistSessions: z.boolean().optional(),
+      defaultViewport: z.enum(['desktop', 'laptop', 'tablet', 'mobile']).optional(),
+      maxAgentSteps: z.number().int().min(1).max(15).optional(),
+      maxAgentSeconds: z.number().int().min(15).max(180).optional(),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ ok: false, error: 'Invalid preference values.' });
+      return;
+    }
+    const preferences = store.updatePreferences(parsed.data);
+    res.json({ ok: true, preferences });
+  });
+
+  // MCP JSON-RPC 2.0 endpoint (optional bearer token via ATLAS_MCP_TOKEN)
+  app.post('/api/mcp', async (req, res) => {
+    const requiredToken = process.env.ATLAS_MCP_TOKEN;
+    if (requiredToken) {
+      const auth = req.headers.authorization || '';
+      if (auth !== `Bearer ${requiredToken}`) {
+        res.status(401).json({ jsonrpc: '2.0', id: req.body?.id ?? null, error: { code: -32001, message: 'Unauthorized' } });
+        return;
+      }
+    }
+    const response = await handleMcpJsonRpc(req.body || {});
+    if (response === null) {
+      res.status(204).end();
+      return;
+    }
+    res.json(response);
+  });
+
+  app.get('/api/mcp/tools', (_req, res) => {
+    res.json({ ok: true, count: MCP_TOOLS.length, tools: MCP_TOOLS });
+  });
+
+  app.post('/api/mcp/call', async (req, res) => {
+    const name = String(req.body?.name || '');
+    const args = (req.body?.arguments && typeof req.body.arguments === 'object' ? req.body.arguments : {}) as Record<string, unknown>;
+    const result = await executeMcpTool(name, args);
+    res.status(result.ok ? 200 : 400).json(result);
+  });
+
+  // AI Browser Agent endpoints
+  app.get('/api/agent/latest', (req, res) => {
+    const sessionId = safeSessionId(String(req.query.sessionId || 'default'));
+    res.json({ ok: true, run: aiAgent.getLatestRun(sessionId) });
+  });
+
+  app.post('/api/agent/run', async (req, res) => {
+    try {
+      const sessionId = safeSessionId(String(req.body?.sessionId || 'default'));
+      const tabId = typeof req.body?.tabId === 'string' ? req.body.tabId : undefined;
+      const goal = String(req.body?.goal || '').trim();
+      if (!goal) {
+        res.status(400).json({ ok: false, error: 'Please enter a goal for the AI browser agent.' });
+        return;
+      }
+      const state = await aiAgent.startRun(sessionId, tabId, goal);
+      res.json({ ok: true, run: state });
+    } catch (err) {
+      res.status(400).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.post('/api/agent/cancel', (req, res) => {
+    const runId = String(req.body?.runId || '');
+    res.json({ ok: aiAgent.cancelRun(runId) });
+  });
+
+  app.post('/api/agent/confirm', (req, res) => {
+    const runId = String(req.body?.runId || '');
+    const confirmationId = String(req.body?.confirmationId || '');
+    const approved = Boolean(req.body?.approved);
+    res.json({ ok: aiAgent.resolveConfirmation(runId, confirmationId, approved) });
+  });
+
+  // Automated Playwright Test Suite runner
+  app.post('/api/tests/run', async (req, res) => {
+    try {
+      const includeLiveSmoke = Boolean(req.body?.includeLiveSmoke);
+      const report = await runTestSuite({ includeLiveSmoke });
+      res.json({ ok: true, report });
+    } catch (err) {
+      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  // Mount Vite middleware in dev, static dist in prod
+  if (!isProd) {
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distDir = path.resolve('dist');
+    app.use(express.static(distDir));
+    app.get('*', (_req, res) => {
+      res.sendFile(path.join(distDir, 'index.html'));
+    });
+  }
+
+  const server = http.createServer(app);
+  const wss = new WebSocketServer({ server, path: '/ws/browser' });
+
+  interface ClientSub {
+    ws: WebSocket;
+    sessionId: string;
+    tabId: string | null;
+  }
+  const clients = new Set<ClientSub>();
+
+  const broadcastToSession = (sessionId: string, payload: unknown) => {
+    const json = JSON.stringify(payload);
+    for (const c of clients) {
+      if (c.sessionId === sessionId && c.ws.readyState === WebSocket.OPEN) {
+        c.ws.send(json);
+      }
+    }
+  };
+
+  browserManager.on('tabs:updated', (data: { sessionId: string; tabs: unknown; activeTabId: string | null }) => {
+    broadcastToSession(data.sessionId, { type: 'tabs:updated', ...data });
+  });
+
+  browserManager.on('media:updated', (data: { sessionId: string; tabId: string; state: unknown }) => {
+    broadcastToSession(data.sessionId, { type: 'media:updated', ...data });
+  });
+
+  browserManager.on('download:updated', (item) => {
+    broadcastToSession(item.sessionId, { type: 'download:updated', item });
+  });
+
+  browserManager.on('screencast:frame', (frame: { sessionId: string; tabId: string; data: string; metadata: unknown; timestamp: number }) => {
+    const json = JSON.stringify({ type: 'frame', ...frame });
+    for (const c of clients) {
+      if (c.sessionId === frame.sessionId && c.tabId === frame.tabId && c.ws.readyState === WebSocket.OPEN) {
+        if (c.ws.bufferedAmount < 1024 * 1024) {
+          c.ws.send(json);
+        }
+      }
+    }
+  });
+
+  aiAgent.setEmitter((event, payload) => {
+    const p = payload as { sessionId?: string };
+    if (p.sessionId) {
+      broadcastToSession(p.sessionId, { type: event, ...(payload as Record<string, unknown>) });
+    }
+  });
+
+  wss.on('connection', (ws) => {
+    const sub: ClientSub = { ws, sessionId: 'default', tabId: null };
+    clients.add(sub);
+
+    ws.on('message', async (raw) => {
+      try {
+        const msg = JSON.parse(String(raw)) as {
+          type: string;
+          sessionId?: string;
+          tabId?: string;
+          event?: Record<string, unknown>;
+        };
+
+        if (msg.type === 'subscribe') {
+          const nextSession = safeSessionId(msg.sessionId || 'default');
+          const nextTab = msg.tabId || null;
+          if (sub.tabId && (sub.tabId !== nextTab || sub.sessionId !== nextSession)) {
+            await browserManager.stopScreencast(sub.sessionId, sub.tabId);
+          }
+          sub.sessionId = nextSession;
+          sub.tabId = nextTab;
+          await browserManager.ensureSession(nextSession);
+          const tabsData = browserManager.getTabs(nextSession);
+          ws.send(JSON.stringify({ type: 'tabs:updated', sessionId: nextSession, ...tabsData }));
+          const targetTab = nextTab || tabsData.activeTabId;
+          if (targetTab) {
+            sub.tabId = targetTab;
+            await browserManager.startScreencast(nextSession, targetTab);
+          }
+          return;
+        }
+
+        if (msg.type === 'pointer' && sub.tabId && msg.event) {
+          await browserManager.dispatchPointerEvent(
+            sub.sessionId,
+            sub.tabId,
+            msg.event as Parameters<typeof browserManager.dispatchPointerEvent>[2],
+          );
+          return;
+        }
+
+        if (msg.type === 'key' && sub.tabId && msg.event) {
+          await browserManager.dispatchKeyEvent(
+            sub.sessionId,
+            sub.tabId,
+            msg.event as Parameters<typeof browserManager.dispatchKeyEvent>[2],
+          );
+          return;
+        }
+      } catch (err) {
+        log('debug', 'ws.message_error', { error: err instanceof Error ? err.message : String(err) });
+      }
+    });
+
+    ws.on('close', () => {
+      clients.delete(sub);
+      if (sub.tabId) {
+        browserManager.stopScreencast(sub.sessionId, sub.tabId).catch(() => {});
+      }
+    });
+  });
+
+  server.listen(PORT, '0.0.0.0', () => {
+    log('info', 'atlas.server_started', {
+      port: PORT,
+      chromiumPath: browserManager.getChromiumPath(),
+      geminiConfigured: Boolean(process.env.GEMINI_API_KEY),
+    });
+    // Pre-generate deterministic VP8/Opus test video fixture in background so Test Lab is instant
+    ensureSampleVideo().catch(() => {});
+  });
+
+  const gracefulShutdown = async () => {
+    log('info', 'atlas.shutting_down');
+    await browserManager.shutdown();
+    server.close(() => process.exit(0));
+  };
+  process.on('SIGTERM', gracefulShutdown);
+  process.on('SIGINT', gracefulShutdown);
+}
+
+startServer().catch((err) => {
+  log('error', 'atlas.startup_failed', { error: err instanceof Error ? err.message : String(err) });
+  process.exit(1);
+});
