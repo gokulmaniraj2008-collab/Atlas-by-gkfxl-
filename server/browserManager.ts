@@ -1461,7 +1461,7 @@ export class BrowserManager extends EventEmitter {
       };
     }
 
-    const obs = await tab.page.evaluate(String.raw\`(() => {
+    const obs = await tab.page.evaluate(String.raw`(() => {
       const query = 'a[href], button, input, textarea, select, [role="button"], [role="link"], [role="textbox"]';
       const nodes = [];
       for (const el of document.querySelectorAll(query)) {
@@ -1496,17 +1496,17 @@ export class BrowserManager extends EventEmitter {
         }
 
         const sensitive = isPwd ||
-          /\\b(buy|purchase|checkout|pay|delete|remove account|transfer|order)\\b/i.test(label);
+          /\b(buy|purchase|checkout|pay|delete|remove account|transfer|order)\b/i.test(label);
         const tag = el.tagName.toLowerCase();
         let selector = tag;
-        if (el.id && /^[a-zA-Z][\\w-]*$/.test(el.id)) {
+        if (el.id && /^[a-zA-Z][\w-]*$/.test(el.id)) {
           selector = '#' + el.id;
         } else {
           const name = el.getAttribute('name');
           const aria = el.getAttribute('aria-label');
           const testId = el.getAttribute('data-testid');
-          if (name && /^[\\w-]+$/.test(name)) selector = tag + '[name="' + name + '"]';
-          else if (aria && aria.length < 40) selector = tag + '[aria-label="' + aria.replace(/"/g, '\\\\"') + '"]';
+          if (name && /^[\w-]+$/.test(name)) selector = tag + '[name="' + name + '"]';
+                    else if (aria && aria.length < 40) selector = tag + '[aria-label="' + aria.replace(/"/g, '\\"') + '"]';
           else if (testId) selector = '[data-testid="' + testId + '"]';
           else {
             const parent = el.parentElement;
@@ -1514,7 +1514,7 @@ export class BrowserManager extends EventEmitter {
             if (parent) {
               for (const sibling of parent.children) if (sibling.tagName === el.tagName) sameTagCount += 1;
             }
-            if (sameTagCount === 1 && parent?.id && /^[a-zA-Z][\\w-]*$/.test(parent.id)) {
+            if (sameTagCount === 1 && parent?.id && /^[a-zA-Z][\w-]*$/.test(parent.id)) {
               selector = '#' + parent.id + ' > ' + tag;
             }
           }
@@ -1525,7 +1525,7 @@ export class BrowserManager extends EventEmitter {
           tag,
           role: el.getAttribute('role') || tag,
           type: inputType || undefined,
-          text: String(label).replace(/\\s+/g, ' ').trim().slice(0, 80),
+          text: String(label).replace(/\s+/g, ' ').trim().slice(0, 80),
           placeholder: el.getAttribute('placeholder') || undefined,
           href: el.tagName === 'A' ? el.href?.slice(0, 140) : undefined,
           selector,
@@ -1562,7 +1562,7 @@ export class BrowserManager extends EventEmitter {
         viewportWidth: window.innerWidth,
         viewportHeight: window.innerHeight,
       };
-    })()\`);
+    })()`);
     const video = await getPlaybackState(tab.page);
     return {
       ...obs,
