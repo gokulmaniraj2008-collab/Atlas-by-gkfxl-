@@ -1,4 +1,5 @@
 import net from 'node:net';
+import { lookup } from 'node:dns/promises';
 import path from 'node:path';
 import type { SearchEngine } from '../shared/types.ts';
 
@@ -16,6 +17,24 @@ export const INTERNAL_PAGES: Record<string, string> = {
   'atlas://mcp': 'atlas://mcp',
 };
 
+export function isLoopbackAddress(address: string): boolean {
+  const normalized = address.toLowerCase().replace(/^::ffff:/, '');
+  return normalized === '::1' || normalized === '127.0.0.1' || /^127\./.test(normalized);
+}
+
+export function isAllowedBrowserSocketOrigin(origin: string | undefined, requestHost: string): boolean {
+  if (!origin) return true; // Native desktop clients may omit Origin; socket address is checked separately.
+  try {
+    const parsed = new URL(origin);
+    const hostname = parsed.hostname.toLowerCase();
+    const isLoopbackHost = hostname === 'localhost' || hostname === '::1' || /^127\./.test(hostname);
+    return (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+      isLoopbackHost && parsed.host.toLowerCase() === requestHost.toLowerCase();
+  } catch {
+    return false;
+  }
+}
+
 const BLOCKED_METADATA_HOSTS = new Set([
   '169.254.169.254',
   'metadata.google.internal',
@@ -23,20 +42,70 @@ const BLOCKED_METADATA_HOSTS = new Set([
   '0.0.0.0',
 ]);
 
-function isPrivateIp(hostname: string): boolean {
-  if (!net.isIP(hostname)) return false;
-  if (hostname === '::1' || hostname.startsWith('fc') || hostname.startsWith('fd') || hostname.startsWith('fe80:')) {
-    return true;
+export function isBlockedIpAddress(rawAddress: string): boolean {
+  const hostname = rawAddress.toLowerCase().replace(/^\\[|\\]$/g, '').split('%', 1)[0];
+  const family = net.isIP(hostname);
+  if (family === 4) {
+    const [a, b, c, d] = hostname.split('.').map(Number);
+    return a === 0 || a === 10 || a === 127 || a >= 224 ||
+      (a === 100 && b >= 64 && b <= 127) ||
+      (a === 169 && b === 254) ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && (b === 0 || b === 168)) ||
+      (a === 198 && (b === 18 || b === 19 || b === 51)) ||
+      (a === 203 && b === 0) ||
+      (a === 192 && b === 88 && c === 99) ||
+      (a === 255 && b === 255 && c === 255 && d === 255);
   }
-  const parts = hostname.split('.').map((p) => Number(p));
-  if (parts.length !== 4 || parts.some((n) => Number.isNaN(n))) return false;
-  if (parts[0] === 10) return true;
-  if (parts[0] === 127) return true;
-  if (parts[0] === 0) return true;
-  if (parts[0] === 169 && parts[1] === 254) return true;
-  if (parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31) return true;
-  if (parts[0] === 192 && parts[1] === 168) return true;
-  return false;
+  if (family === 6) {
+    if (hostname.startsWith('::ffff:')) return true;
+    const first = Number.parseInt(hostname.split(':')[0] || '0', 16);
+    return first < 0x2000 || first > 0x3fff ||
+      first === 0x2001 && (hostname.startsWith('2001:db8:') || hostname.startsWith('2001:0:')) ||
+      first === 0x2002 || first === 0x3fff ||
+      hostname.startsWith('fc') || hostname.startsWith('fd') ||
+      hostname.startsWith('fe8') || hostname.startsWith('fe9') ||
+      hostname.startsWith('fea') || hostname.startsWith('feb') ||
+      hostname.startsWith('ff');
+  }
+  return true;
+}
+
+function isPrivateIp(hostname: string): boolean {
+  return net.isIP(hostname) !== 0 && isBlockedIpAddress(hostname);
+}
+
+/**
+ * Validate every HTTP(S) request, not just the address-bar URL. This catches
+ * redirects and subresources whose DNS records resolve to private/reserved IPs.
+ * DNS is checked before Chromium resolves the request; it is not DNS pinning.
+ */
+export async function isSafePublicHttpUrl(rawUrl: string, localOrigin: string): Promise<boolean> {
+  let url: URL;
+  try { url = new URL(rawUrl); } catch { return false; }
+  if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) return false;
+  try {
+    const local = new URL(localOrigin);
+    if (url.origin === local.origin && url.pathname.startsWith('/sandbox/')) return true;
+  } catch { /* invalid local origin */ }
+  const host = url.hostname.toLowerCase().replace(/^\\[|\\]$/g, '');
+  if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') ||
+      host.endsWith('.internal') || BLOCKED_METADATA_HOSTS.has(host)) return false;
+  if (net.isIP(host)) return !isBlockedIpAddress(host);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const addresses = await Promise.race([
+      lookup(host, { all: true, verbatim: true }),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('DNS lookup timed out')), 4000);
+      }),
+    ]);
+    return addresses.length > 0 && addresses.every(({ address }) => !isBlockedIpAddress(address));
+  } catch {
+    return false;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 export function resolveNavigationInput(

@@ -14,7 +14,7 @@ import { createRequestId, log } from './server/logger.ts';
 import { executeMcpTool, getMcpTools, handleMcpJsonRpc, MCP_TOOLS } from './server/mcpServer.ts';
 import { CHROME_DEVTOOLS_TOOL_PREFIX, officialChromeMcp } from './server/officialChromeMcp.ts';
 import { createSandboxRouter, ensureSampleVideo } from './server/sandbox.ts';
-import { safeResolveInside, safeSessionId } from './server/security.ts';
+import { isAllowedBrowserSocketOrigin, isLoopbackAddress, safeResolveInside, safeSessionId } from './server/security.ts';
 import { DOWNLOADS_DIR, store } from './server/store.ts';
 import { runTestSuite } from './server/testRunner.ts';
 
@@ -85,8 +85,32 @@ export async function startServer(options: AtlasServerOptions = {}) {
 
   const isLoopbackRequest = (req: express.Request): boolean => {
     const address = req.socket.remoteAddress || '';
-    return address === '::1' || address === '127.0.0.1' || address.startsWith('127.') || address.startsWith('::ffff:127.');
+    return isLoopbackAddress(address);
   };
+
+  // Localhost APIs are still reachable by pages opened in the same browser.
+  // Reject cross-origin browser requests to control routes; native local clients
+  // without an Origin header remain supported. MCP keeps its bearer-token gate.
+  app.use('/api', (req, res, next) => {
+    // Only the authenticated Streamable HTTP MCP endpoint bypasses the
+    // local-browser origin guard. The legacy /api/mcp/tools and /api/mcp/call
+    // helper routes must remain loopback + same-origin protected too.
+    if (req.path === '/api/mcp') {
+      next();
+      return;
+    }
+    if (!isLoopbackRequest(req)) {
+      res.status(403).json({ ok: false, error: 'Atlas browser controls are available only to local clients.' });
+      return;
+    }
+    const origin = req.headers.origin;
+    const requestHost = req.headers.host || '';
+    if (!isAllowedBrowserSocketOrigin(origin, requestHost)) {
+      res.status(403).json({ ok: false, error: 'Cross-origin access to Atlas browser controls is blocked.' });
+      return;
+    }
+    next();
+  });
 
   app.get('/api/browser/provider', (req, res) => {
     if (!isLoopbackRequest(req)) {
@@ -493,7 +517,16 @@ export async function startServer(options: AtlasServerOptions = {}) {
   }
 
   const server = http.createServer(app);
-  const wss = new WebSocketServer({ server, path: '/ws/browser' });
+  const wss = new WebSocketServer({
+    server,
+    path: '/ws/browser',
+    verifyClient: (info, done) => {
+      const remoteAddress = info.req.socket.remoteAddress || '';
+      const allowed = isLoopbackAddress(remoteAddress) &&
+        isAllowedBrowserSocketOrigin(info.origin, info.req.headers.host || '');
+      done(allowed, allowed ? 200 : 403, allowed ? undefined : 'Forbidden browser socket origin');
+    },
+  });
 
   interface ClientSub {
     ws: WebSocket;
@@ -604,7 +637,7 @@ export async function startServer(options: AtlasServerOptions = {}) {
   });
 
   const port = options.port ?? PORT;
-  const host = options.host ?? '0.0.0.0';
+  const host = options.host ?? '127.0.0.1';
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject);
     server.listen(port, host, resolve);
