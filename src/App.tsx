@@ -78,6 +78,8 @@ export default function App() {
   const [videoStates, setVideoStates] = useState<Record<string, VideoPlaybackState>>({});
   const [agentRun, setAgentRun] = useState<AgentRunState | null>(null);
   const [bootError, setBootError] = useState<string | null>(null);
+  const [bootAttempt, setBootAttempt] = useState(0);
+  const [navigationError, setNavigationError] = useState<string | null>(null);
   const [youtubePlayerUrl, setYoutubePlayerUrl] = useState<string | null>(null);
 
   const wsRef = useRef<WebSocket | null>(null);
@@ -126,41 +128,40 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKey);
   }, []);
 
-  // Initial data load
+  // Load independent UI data even while the hosted browser is starting.
   useEffect(() => {
     let mounted = true;
-    async function boot() {
+    let retry: number | undefined;
+    let attempts = 0;
+    const load = <T,>(promise: Promise<T>, apply: (value: T) => void) => {
+      promise.then((value) => { if (mounted) apply(value); }).catch(() => {});
+    };
+    load(atlasApi.getBookmarks(), (r) => setBookmarks(r.bookmarks));
+    load(atlasApi.getHistory(), (r) => setHistory(r.history));
+    load(atlasApi.getDownloads(), (r) => setDownloads(r.downloads));
+    load(atlasApi.getPreferences(), (r) => setPreferences(r.preferences));
+    load(atlasApi.health(), setHealth);
+    load(atlasApi.getLatestAgentRun(SESSION_ID), (r) => { if (r.run) setAgentRun(r.run); });
+    async function startSession() {
       try {
-        const [sessionRes, bmRes, histRes, dlRes, prefRes, healthRes, agentRes] =
-          await Promise.all([
-            atlasApi.initSession(SESSION_ID),
-            atlasApi.getBookmarks(),
-            atlasApi.getHistory(),
-            atlasApi.getDownloads(),
-            atlasApi.getPreferences(),
-            atlasApi.health(),
-            atlasApi.getLatestAgentRun(SESSION_ID),
-          ]);
+        const result = await atlasApi.initSession(SESSION_ID);
+        if (!result.ok || !Array.isArray(result.tabs)) throw new Error('The hosted browser is starting or unavailable.');
         if (!mounted) return;
-        setTabs(sessionRes.tabs);
-        setActiveTabId(sessionRes.activeTabId);
-        setBookmarks(bmRes.bookmarks);
-        setHistory(histRes.history);
-        setDownloads(dlRes.downloads);
-        setPreferences(prefRes.preferences);
-        setHealth(healthRes);
-        if (agentRes.run) setAgentRun(agentRes.run);
-      } catch (err) {
-        if (mounted) {
-          setBootError(err instanceof Error ? err.message : String(err));
-        }
+        setTabs(result.tabs);
+        setActiveTabId(result.activeTabId);
+        setBootError(null);
+      } catch (error) {
+        if (!mounted) return;
+        setBootError(error instanceof Error ? error.message : 'The hosted browser is unavailable.');
+        retry = window.setTimeout(startSession, Math.min(30000, 1000 * 2 ** Math.min(attempts++, 5)));
       }
     }
-    boot();
+    startSession();
     return () => {
       mounted = false;
+      if (retry !== undefined) window.clearTimeout(retry);
     };
-  }, []);
+  }, [bootAttempt]);
 
   // WebSocket live CDP screencast & real-time browser state stream
   useEffect(() => {
@@ -260,6 +261,11 @@ export default function App() {
 
   const handleNavigate = useCallback(
     async (rawUrl: string) => {
+      if (/^(?:https?:\/\/)?(?:www\.|m\.|music\.)?youtube\.com\/?(?:[?#].*)?$/i.test(rawUrl.trim())) {
+        setYoutubePlayerUrl('');
+        setAddressFocused(false);
+        return;
+      }
       if (/[./]/.test(rawUrl) && youtubeVideoId(rawUrl)) {
         setYoutubePlayerUrl(rawUrl);
         setAddressFocused(false);
@@ -268,8 +274,14 @@ export default function App() {
       if (!activeTab) return;
       setAddressFocused(false);
       setAddressInput(rawUrl);
-      await atlasApi.navigate(SESSION_ID, activeTab.id, rawUrl);
-      atlasApi.getHistory().then((r) => setHistory(r.history)).catch(() => {});
+      setNavigationError(null);
+      try {
+        const result = await atlasApi.navigate(SESSION_ID, activeTab.id, rawUrl);
+        if (!result.ok) setNavigationError(result.error?.message || 'Navigation failed. Please retry.');
+        else atlasApi.getHistory().then((r) => setHistory(r.history)).catch(() => {});
+      } catch (error) {
+        setNavigationError(error instanceof Error ? error.message : 'Navigation failed. Please retry.');
+      }
     },
     [activeTab],
   );
@@ -605,14 +617,14 @@ export default function App() {
       {/* MAIN CONTENT AREA: REAL VIEWPORT + OPTIONAL SIDE PANEL */}
       <div className="relative flex min-h-0 flex-1 overflow-hidden">
         <main className="relative min-w-0 flex-1 overflow-hidden">
-          {bootError ? (
-            <div className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center">
-              <div className="text-sm font-semibold text-rose-600 dark:text-rose-400">
-                Could not initialize Chromium session
-              </div>
-              <p className="max-w-md text-xs text-slate-500">{bootError}</p>
+          {(bootError || navigationError) && (
+            <div role="alert" className="absolute inset-x-3 top-3 z-10 flex items-center gap-3 rounded-lg border border-amber-500/40 bg-amber-50 p-3 text-sm text-amber-950 shadow dark:bg-[#302518] dark:text-amber-100">
+              <span className="flex-1">{bootError ? bootError + ' Retrying automatically.' : navigationError}</span>
+              {bootError && <button type="button" onClick={() => setBootAttempt((n) => n + 1)} className="font-semibold underline">Retry now</button>}
+              {navigationError && <button type="button" onClick={() => setNavigationError(null)} aria-label="Dismiss navigation error"><X className="h-4 w-4" /></button>}
             </div>
-          ) : !activeTab || activeTab.isInternal ? (
+          )}
+          {!activeTab || activeTab.isInternal ? (
             <NewTabPage
               bookmarks={bookmarks}
               history={history}
