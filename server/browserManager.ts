@@ -1462,31 +1462,13 @@ export class BrowserManager extends EventEmitter {
     }
 
     const obs = await tab.page.evaluate(() => {
-      function isVisible(el: Element): boolean {
+      const query = 'a[href], button, input, textarea, select, [role="button"], [role="link"], [role="textbox"]';
+      const nodes = Array.from(document.querySelectorAll(query)).filter((el) => {
         const rect = el.getBoundingClientRect();
         if (rect.width < 4 || rect.height < 4) return false;
         const style = window.getComputedStyle(el);
         return style.visibility !== 'hidden' && style.display !== 'none' && Number(style.opacity) > 0;
-      }
-
-      function cssSelectorFor(el: Element): string {
-        if (el.id && /^[a-zA-Z][\w-]*$/.test(el.id)) return \`#\${el.id}\`;
-        const name = el.getAttribute('name');
-        if (name && /^[\w-]+$/.test(name)) return \`\${el.tagName.toLowerCase()}[name="\${name}"]\`;
-        const aria = el.getAttribute('aria-label');
-        if (aria && aria.length < 40) return \`\${el.tagName.toLowerCase()}[aria-label="\${aria.replace(/"/g, '\\"')}"]\`;
-        const testId = el.getAttribute('data-testid');
-        if (testId) return \`[data-testid="\${testId}"]\`;
-        const tag = el.tagName.toLowerCase();
-        const siblings = Array.from(el.parentElement?.children || []).filter((c) => c.tagName === el.tagName);
-        if (siblings.length === 1 && el.parentElement?.id && /^[a-zA-Z][\w-]*$/.test(el.parentElement.id)) {
-          return \`#\${el.parentElement.id} > \${tag}\`;
-        }
-        return tag;
-      };
-
-      const query = 'a[href], button, input, textarea, select, [role="button"], [role="link"], [role="textbox"]';
-      const nodes = Array.from(document.querySelectorAll(query)).filter(isVisible).slice(0, 60);
+      }).slice(0, 60);
 
       const elements = nodes.map((el, idx) => {
         const inputType = (el.getAttribute('type') || '').toLowerCase();
@@ -1520,7 +1502,21 @@ export class BrowserManager extends EventEmitter {
           text: label.replace(/\s+/g, ' ').trim().slice(0, 80),
           placeholder: el.getAttribute('placeholder') || undefined,
           href: el.tagName === 'A' ? (el as HTMLAnchorElement).href?.slice(0, 140) : undefined,
-          selector: cssSelectorFor(el),
+          selector: (() => {
+            if (el.id && /^[a-zA-Z][\w-]*$/.test(el.id)) return \`#\${el.id}\`;
+            const name = el.getAttribute('name');
+            if (name && /^[\w-]+$/.test(name)) return \`\${el.tagName.toLowerCase()}[name="\${name}"]\`;
+            const aria = el.getAttribute('aria-label');
+            if (aria && aria.length < 40) return \`\${el.tagName.toLowerCase()}[aria-label="\${aria.replace(/"/g, '\\"')}"]\`;
+            const testId = el.getAttribute('data-testid');
+            if (testId) return \`[data-testid="\${testId}"]\`;
+            const tag = el.tagName.toLowerCase();
+            const siblings = Array.from(el.parentElement?.children || []).filter((c) => c.tagName === el.tagName);
+            if (siblings.length === 1 && el.parentElement?.id && /^[a-zA-Z][\w-]*$/.test(el.parentElement.id)) {
+              return \`#\${el.parentElement.id} > \${tag}\`;
+            }
+            return tag;
+          })(),
           sensitive,
           options,
           disabled: Boolean((el as HTMLButtonElement).disabled),
