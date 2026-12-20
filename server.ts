@@ -270,23 +270,55 @@ async function startServer() {
     res.json({ ok: true, preferences });
   });
 
-  // MCP JSON-RPC 2.0 endpoint (optional bearer token via ATLAS_MCP_TOKEN)
-  app.post('/api/mcp', async (req, res) => {
+  // Stateless MCP Streamable HTTP endpoint. /api/mcp remains as a backwards-compatible alias.
+  const handleMcpPost: express.RequestHandler = async (req, res) => {
     const requiredToken = process.env.ATLAS_MCP_TOKEN;
-    if (requiredToken) {
-      const auth = req.headers.authorization || '';
-      if (auth !== `Bearer ${requiredToken}`) {
-        res.status(401).json({ jsonrpc: '2.0', id: req.body?.id ?? null, error: { code: -32001, message: 'Unauthorized' } });
-        return;
-      }
-    }
-    const response = await handleMcpJsonRpc(req.body || {});
-    if (response === null) {
-      res.status(204).end();
+    if (requiredToken && req.headers.authorization !== `Bearer ${requiredToken}`) {
+      res.status(401).json({
+        jsonrpc: '2.0',
+        id: req.body?.id ?? null,
+        error: { code: -32001, message: 'Unauthorized. Configure the Atlas MCP bearer token.' },
+      });
       return;
     }
-    res.json(response);
+
+    const accept = req.headers.accept || '';
+    if (accept && !accept.includes('application/json') && !accept.includes('text/event-stream') && !accept.includes('*/*')) {
+      res.status(406).json({ error: 'MCP clients must accept application/json or text/event-stream.' });
+      return;
+    }
+
+    const protocolVersion = req.headers['mcp-protocol-version'];
+    if (typeof protocolVersion === 'string') {
+      res.setHeader('MCP-Protocol-Version', protocolVersion);
+    }
+    res.setHeader('Cache-Control', 'no-store');
+
+    try {
+      const response = await handleMcpJsonRpc(req.body || {});
+      if (response === null) {
+        res.status(202).end();
+        return;
+      }
+      res.status(200).type('application/json').json(response);
+    } catch (err) {
+      res.status(500).json({
+        jsonrpc: '2.0',
+        id: req.body?.id ?? null,
+        error: { code: -32603, message: err instanceof Error ? err.message : 'Internal MCP error.' },
+      });
+    }
+  };
+
+  app.post('/mcp', handleMcpPost);
+  app.post('/api/mcp', handleMcpPost);
+
+  // This server is stateless and does not open server-initiated SSE streams.
+  app.get('/mcp', (_req, res) => {
+    res.setHeader('Allow', 'POST');
+    res.status(405).json({ error: 'GET/SSE is not supported; send MCP JSON-RPC requests with POST.' });
   });
+  app.delete('/mcp', (_req, res) => res.status(405).json({ error: 'Atlas MCP is stateless; DELETE is not supported.' }));
 
   app.get('/api/mcp/tools', (_req, res) => {
     res.json({ ok: true, count: MCP_TOOLS.length, tools: MCP_TOOLS });
