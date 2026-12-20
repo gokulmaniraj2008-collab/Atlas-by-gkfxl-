@@ -15,4 +15,6 @@ jobs:
           node-version: '22'
       - run: npm install --include=optional
       - run: npm run build
+      - run: npm run lint
+      - run: node --import tsx --test tests/youtube-url.test.ts
       - run: npm run test:chromium

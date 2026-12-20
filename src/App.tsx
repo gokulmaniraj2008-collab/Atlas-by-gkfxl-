@@ -20,6 +20,7 @@ import {
   Tablet,
   Volume2,
   X,
+  Youtube,
 } from 'lucide-react';
 import type {
   AgentRunState,
@@ -37,6 +38,8 @@ import { BrowserViewport } from './components/BrowserViewport.tsx';
 import { NewTabPage } from './components/NewTabPage.tsx';
 import { SidePanel, type SidePanelTab } from './components/SidePanel.tsx';
 import { atlasApi } from './lib/api.ts';
+import { YouTubePlayer } from './components/YouTubePlayer.tsx';
+import { youtubeVideoId } from './lib/youtubeUrl.ts';
 
 const DEFAULT_PREFS: BrowserPreferences = {
   theme: 'dark',
@@ -75,6 +78,7 @@ export default function App() {
   const [videoStates, setVideoStates] = useState<Record<string, VideoPlaybackState>>({});
   const [agentRun, setAgentRun] = useState<AgentRunState | null>(null);
   const [bootError, setBootError] = useState<string | null>(null);
+  const [youtubePlayerUrl, setYoutubePlayerUrl] = useState<string | null>(null);
 
   const wsRef = useRef<WebSocket | null>(null);
   const addressRef = useRef<HTMLInputElement | null>(null);
@@ -256,6 +260,11 @@ export default function App() {
 
   const handleNavigate = useCallback(
     async (rawUrl: string) => {
+      if (/[./]/.test(rawUrl) && youtubeVideoId(rawUrl)) {
+        setYoutubePlayerUrl(rawUrl);
+        setAddressFocused(false);
+        return;
+      }
       if (!activeTab) return;
       setAddressFocused(false);
       setAddressInput(rawUrl);
@@ -500,6 +509,15 @@ export default function App() {
         <div className="flex items-center gap-0.5">
           <button
             type="button"
+            onClick={() => setYoutubePlayerUrl(activeTab && youtubeVideoId(activeTab.url) ? activeTab.url : '')}
+            title="YouTube player"
+            aria-label="YouTube player"
+            className="flex h-8 w-8 items-center justify-center rounded-lg text-red-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+          >
+            <Youtube className="h-4 w-4" />
+          </button>
+          <button
+            type="button"
             onClick={() => togglePanel('agent')}
             title="AI Browser Agent"
             className={`inline-flex h-8 items-center gap-1 rounded-lg px-2 text-xs font-medium transition-colors whitespace-nowrap ${
@@ -662,6 +680,10 @@ export default function App() {
           </div>
         )}
       </div>
+
+      {youtubePlayerUrl !== null && (
+        <YouTubePlayer initialUrl={youtubePlayerUrl} onClose={() => setYoutubePlayerUrl(null)} />
+      )}
 
       {/* MOBILE BOTTOM NAV BAR (<= 44px height) */}
       <nav className="flex h-11 shrink-0 items-center justify-around border-t border-slate-200 bg-white dark:border-slate-800 dark:bg-[#14171d] sm:hidden">
