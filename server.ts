@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import express from 'express';
+import { fileURLToPath } from 'node:url';
 import { WebSocketServer, WebSocket } from 'ws';
 import { z } from 'zod';
 import { createServer as createViteServer } from 'vite';
@@ -20,7 +21,13 @@ import { runTestSuite } from './server/testRunner.ts';
 const PORT = Number(process.env.PORT || 3000);
 const isProd = process.env.NODE_ENV === 'production';
 
-async function startServer() {
+export interface AtlasServerOptions {
+  port?: number;
+  host?: string;
+  webRoot?: string;
+}
+
+export async function startServer(options: AtlasServerOptions = {}) {
   const app = express();
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '4mb' }));
@@ -33,11 +40,29 @@ async function startServer() {
     next();
   });
 
+  app.use((_req, res, next) => {
+    res.setHeader(
+      'Content-Security-Policy',
+      [
+        "default-src 'self'",
+        "base-uri 'self'",
+        "object-src 'none'",
+        "script-src 'self'",
+        "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+        "font-src 'self' data: https://fonts.gstatic.com",
+        "img-src 'self' data: blob: https:",
+        "connect-src 'self' ws: wss: https://generativelanguage.googleapis.com",
+        "frame-src 'self' https://www.youtube.com https://www.youtube-nocookie.com",
+        "media-src 'self' blob: data:",
+        "form-action 'self'",
+        "frame-ancestors 'none'",
+      ].join('; '),
+    );
+    next();
+  });
+
   // Serve deterministic Chromium verification fixtures (/sandbox/*)
   app.use('/sandbox', createSandboxRouter());
-
-  const localOrigin = `http://127.0.0.1:${PORT}`;
-  browserManager.setLocalOrigin(localOrigin);
 
   // Health & diagnostics endpoint
   app.get('/api/health', (_req, res) => {
@@ -460,7 +485,7 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
-    const distDir = path.resolve('dist');
+    const distDir = options.webRoot || path.resolve('dist');
     app.use(express.static(distDir));
     app.get('*', (_req, res) => {
       res.sendFile(path.join(distDir, 'index.html'));
@@ -578,14 +603,25 @@ async function startServer() {
     });
   });
 
-  server.listen(PORT, '0.0.0.0', () => {
-    log('info', 'atlas.server_started', {
-      port: PORT,
-      chromiumPath: browserManager.getChromiumPath(),
-      geminiConfigured: Boolean(process.env.GEMINI_API_KEY),
+  const port = options.port ?? PORT;
+  const host = options.host ?? '0.0.0.0';
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(port, host, resolve);
+  });
+  const address = server.address();
+  const actualPort = address && typeof address === 'object' ? address.port : port;
+  browserManager.setLocalOrigin(`http://${host === '0.0.0.0' ? '127.0.0.1' : host}:${actualPort}`);
+  log('info', 'atlas.server_started', {
+    port: actualPort,
+    host,
+    chromiumPath: browserManager.getChromiumPath(),
+    geminiConfigured: Boolean(process.env.GEMINI_API_KEY),
+  });
+  ensureSampleVideo().catch((error) => {
+    log('warn', 'sandbox.video_generation_failed', {
+      error: error instanceof Error ? error.message : String(error),
     });
-    // Pre-generate deterministic VP8/Opus test video fixture in background so Test Lab is instant
-    ensureSampleVideo().catch(() => {});
   });
 
   let shuttingDown = false;
@@ -593,15 +629,25 @@ async function startServer() {
     if (shuttingDown) return;
     shuttingDown = true;
     log('info', 'atlas.shutting_down');
-    await officialChromeMcp.select('atlas-managed');
-    await browserManager.shutdown();
-    server.close(() => process.exit(0));
+    await stopServer(server);
+    process.exit(0);
   };
   process.on('SIGTERM', gracefulShutdown);
   process.on('SIGINT', gracefulShutdown);
+  return server;
 }
 
-startServer().catch((err) => {
-  log('error', 'atlas.startup_failed', { error: err instanceof Error ? err.message : String(err) });
-  process.exit(1);
-});
+export async function stopServer(server: http.Server): Promise<void> {
+  await officialChromeMcp.select('atlas-managed');
+  await browserManager.shutdown();
+  await new Promise<void>((resolve, reject) => {
+    server.close((error) => error ? reject(error) : resolve());
+  });
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url))) {
+  startServer().catch((err) => {
+    log('error', 'atlas.startup_failed', { error: err instanceof Error ? err.message : String(err) });
+    process.exit(1);
+  });
+}

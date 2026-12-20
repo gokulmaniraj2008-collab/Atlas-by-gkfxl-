@@ -881,7 +881,7 @@ export const SidePanel: React.FC<SidePanelProps> = ({
               <div>
                 <h3 className="text-xs font-semibold text-slate-800 dark:text-slate-200">Browser provider</h3>
                 <p className="mt-1 text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">
-                  Chrome DevTools MCP tools are discovered from the official server. Attach mode requires a dedicated Chrome profile already listening on localhost port 9222.
+                  This provider selects the Gemini agent's browser backend and exposes discovered Chrome tools. Attach mode requires a dedicated Chrome profile already listening on localhost port 9222.
                 </p>
               </div>
               <select
@@ -953,7 +953,7 @@ export const SidePanel: React.FC<SidePanelProps> = ({
                 </button>
               )}
               <p className="text-[10px] leading-relaxed text-slate-500 dark:text-slate-400">
-                The current Atlas viewport and Gemini agent continue using Atlas-managed Playwright sessions. Chrome MCP is an independent, explicitly connected tool provider; it does not silently take over Atlas tabs.
+                Atlas's visible tabs, address bar, viewport, history, bookmarks, downloads, and media controls remain on Atlas-managed Playwright. Chrome MCP is a separate session controlled through discovered tools; its tabs do not appear in the Atlas workspace. Select Atlas-managed to run the agent on the visible Atlas tab.
               </p>
             </section>
 

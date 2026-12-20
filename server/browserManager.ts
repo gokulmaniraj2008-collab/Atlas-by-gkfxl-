@@ -96,7 +96,18 @@ export function discoverChromiumPath(): string | null {
     }
   }
 
-  const systemPaths = ['/usr/bin/chromium', '/usr/bin/chromium-browser', '/usr/bin/google-chrome'];
+  const systemPaths = process.platform === 'win32'
+    ? [
+        process.env.ProgramFiles && path.join(process.env.ProgramFiles, 'Google', 'Chrome', 'Application', 'chrome.exe'),
+        process.env['ProgramFiles(x86)'] && path.join(process.env['ProgramFiles(x86)'], 'Google', 'Chrome', 'Application', 'chrome.exe'),
+        process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, 'Google', 'Chrome', 'Application', 'chrome.exe'),
+      ].filter((candidate): candidate is string => Boolean(candidate))
+    : process.platform === 'darwin'
+      ? [
+          '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+          path.join(process.env.HOME || '', 'Applications/Google Chrome.app/Contents/MacOS/Google Chrome'),
+        ]
+      : ['/usr/bin/chromium', '/usr/bin/chromium-browser', '/usr/bin/google-chrome'];
   for (const sp of systemPaths) {
     if (fs.existsSync(sp)) return sp;
   }
@@ -147,6 +158,7 @@ export class BrowserManager extends EventEmitter {
   }
 
   getChromiumPath(): string | null {
+    if (process.env.ATLAS_USE_BUNDLED_CHROMIUM === '1') return null;
     if (!this.chromiumPath) {
       this.chromiumPath = discoverChromiumPath();
     }
