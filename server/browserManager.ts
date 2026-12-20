@@ -1400,6 +1400,99 @@ export class BrowserManager extends EventEmitter {
     }
   }
 
+  async triggerDownload(
+    sessionId: string,
+    tabId: string | undefined,
+    selector: string,
+    timeoutMs = 15000,
+  ): Promise<ActionResult<{ filename: string; url: string; state: string; bytes: number }>> {
+    const reqId = createRequestId('dl');
+    const start = Date.now();
+    try {
+      const session = await this.ensureSession(sessionId);
+      const tab = this.getTab(session.id, tabId);
+      if (!tab) throw new Error('No active tab found.');
+      const downloadPromise = tab.page.waitForEvent('download', { timeout: timeoutMs });
+      await tab.page.locator(selector).first().click({ timeout: timeoutMs });
+      const download = await downloadPromise;
+      const filename = download.suggestedFilename() || 'download';
+      await download.path();
+      const deadline = Date.now() + 10000;
+      let item = store.getDownloads().find((d) =>
+        d.tabId === tab.id && d.url === download.url() && d.startedAt >= start - 1000
+      );
+      while (item && item.state === 'in_progress' && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        item = store.getDownloads().find((d) => d.id === item?.id);
+      }
+      if (download.failure()) throw new Error(await download.failure() || 'Download failed.');
+      if (!item || item.state !== 'completed') {
+        throw new Error(item?.error || 'Download event fired but the file was not saved to the Atlas downloads directory.');
+      }
+      return {
+        ok: true, requestId: reqId, action: 'download',
+        durationMs: Date.now() - start,
+        data: { filename, url: download.url(), state: item.state, bytes: item.totalBytes },
+        verified: item.totalBytes >= 0 && Boolean(item.savedPath),
+        verificationNote: 'Download was captured and saved by Atlas Browser.',
+      };
+    } catch (err) {
+      return this.failResult(reqId, 'download', start, 'DOWNLOAD_FAILED', err, 'Check the download link, browser permissions, and available storage, then retry.');
+    }
+  }
+
+  async uploadFile(
+    sessionId: string,
+    tabId: string | undefined,
+    selector: string,
+    filename: string,
+    contentBase64: string,
+  ): Promise<ActionResult<{ filename: string; bytes: number; verified: boolean }>> {
+    const reqId = createRequestId('upload');
+    const start = Date.now();
+    try {
+      const session = await this.ensureSession(sessionId);
+      const tab = this.getTab(session.id, tabId);
+      if (!tab) throw new Error('No active tab found.');
+      const safeName = path.basename(filename).replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 120);
+      if (!safeName || safeName === '.' || safeName === '..') throw new Error('A valid filename is required.');
+      if (!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(contentBase64)) {
+        throw new Error('File content must be valid base64.');
+      }
+      const buffer = Buffer.from(contentBase64, 'base64');
+      if (buffer.length === 0) throw new Error('The uploaded file is empty.');
+      if (buffer.length > 5 * 1024 * 1024) throw new Error('Upload limit is 5 MB per file.');
+      const locator = tab.page.locator(selector).first();
+      await locator.waitFor({ state: 'attached', timeout: 10000 });
+      const isFileInput = await locator.evaluate((el) =>
+        el instanceof HTMLInputElement && el.type === 'file'
+      );
+      if (!isFileInput) throw new Error('The selector must target an <input type="file"> element.');
+      await locator.setInputFiles({
+        name: safeName,
+        mimeType: 'application/octet-stream',
+        buffer,
+      });
+      const verification = await locator.evaluate((el) => {
+        const input = el as HTMLInputElement;
+        const file = input.files?.[0];
+        return { name: file?.name || '', size: file?.size || 0 };
+      });
+      const verified = verification.name === safeName && verification.size === buffer.length;
+      if (!verified) throw new Error('File input did not retain the uploaded filename and byte size.');
+      this.captureQuickFrame(session, tab).catch(() => {});
+      return {
+        ok: true, requestId: reqId, action: 'upload',
+        durationMs: Date.now() - start,
+        data: { filename: safeName, bytes: buffer.length, verified },
+        verified,
+        verificationNote: 'File selected in the page input and filename/size verified.',
+      };
+    } catch (err) {
+      return this.failResult(reqId, 'upload', start, 'UPLOAD_FAILED', err, 'Use an attached file input and a valid base64 payload no larger than 5 MB.');
+    }
+  }
+
   async getPlayback(sessionId: string, tabId?: string): Promise<ActionResult<VideoPlaybackState>> {
     const reqId = createRequestId('media');
     const start = Date.now();
