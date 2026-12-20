@@ -57,3 +57,5 @@ The branch now contains first-generation local and cloud adapters, registries, p
 - Desktop Chromium smoke previously passed on the provider foundation commit. A later CI run caught strict TypeScript errors in the new provider test fixtures; those fixtures have been corrected and a fresh run is pending.
 - Cloud PR #3 passed TypeScript build, full unit/security/session-manager/contract/credential-store tests and mobile browser tests. Live Render/MCP deployment smoke is intentionally skipped for pull requests.
 - Neither PR has been merged. No production Supabase migration or deployment is claimed.
+
+- Provider registry tests verify explicit local/cloud selection and ensure an unavailable preferred provider is not silently replaced by another execution location.
