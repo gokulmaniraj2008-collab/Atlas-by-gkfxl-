@@ -1393,10 +1393,11 @@ export class BrowserManager extends EventEmitter {
         });
         base64 = image.toString('base64');
         if (fullPage) {
-          dimensions = await tab.page.evaluate(() => ({
+          const pageDimensions = await tab.page.evaluate(() => ({
             width: document.documentElement.scrollWidth,
             height: document.documentElement.scrollHeight,
-          })).catch(() => dimensions);
+          })).catch(() => null);
+          if (pageDimensions) dimensions = { ...dimensions, ...pageDimensions };
         }
       } finally {
         if (cdp) await cdp.detach().catch(() => {});
