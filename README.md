@@ -54,11 +54,26 @@ Atlas Browser is a real Chromium-powered AI browser built with **Playwright**, *
 
 ## MCP Integration
 
-Connect MCP clients (including ChatGPT) to:
+Atlas exposes a stateless **MCP Streamable HTTP** endpoint:
 
-- **Endpoint:** `POST /api/mcp` (JSON-RPC 2.0)
-- **Methods:** `initialize`, `notifications/initialized`, `ping`, `tools/list`, `tools/call`
-- **Optional Auth:** Set `ATLAS_MCP_TOKEN` and send `Authorization: Bearer <token>`.
+- **Primary endpoint:** `https://YOUR-ATLAS-HOST/mcp`
+- **Transport:** HTTP POST with JSON-RPC 2.0; JSON responses. The legacy `/api/mcp` path remains available.
+- **Methods:** `initialize`, `notifications/initialized`, `ping`, `tools/list`, `tools/call`.
+- **SSE:** Server-initiated GET/SSE streams are not implemented; GET returns HTTP 405.
+- **Authentication:** Set a long random `ATLAS_MCP_TOKEN`; clients must send `Authorization: Bearer <token>`. Do not expose the endpoint without authentication on a public deployment.
+- **Session model:** Stateless MCP transport; browser sessions are selected explicitly by each tool's `sessionId` argument.
+
+Example smoke test after deployment:
+
+```bash
+curl -i https://YOUR-ATLAS-HOST/mcp \
+  -H 'Content-Type: application/json' \
+  -H 'Accept: application/json, text/event-stream' \
+  -H 'Authorization: Bearer YOUR_ATLAS_MCP_TOKEN' \
+  --data '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"atlas-smoke-test","version":"1.0.0"}}}'
+```
+
+For ChatGPT, use the remote MCP connector flow only where custom connectors are available on the account; this repository change does not itself connect an account. Configure the deployed HTTPS URL and the same bearer credential in the connector's authentication setup. Never paste the token into chat or commit it to Git.
 
 Exposed tools: `browser_navigate`, `browser_back`, `browser_forward`, `browser_reload`, `browser_new_tab`, `browser_close_tab`, `browser_switch_tab`, `browser_click`, `browser_type`, `browser_fill`, `browser_select`, `browser_hover`, `browser_scroll`, `browser_press_key`, `browser_wait`, `browser_extract`, `browser_screenshot`, `browser_get_state`, `browser_playback_state`.
 
