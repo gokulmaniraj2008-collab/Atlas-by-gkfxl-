@@ -1470,17 +1470,17 @@ export class BrowserManager extends EventEmitter {
       }
 
       function cssSelectorFor(el: Element): string {
-        if (el.id && /^[a-zA-Z][\\w-]*$/.test(el.id)) return `#${el.id}`;
+        if (el.id && /^[a-zA-Z][\w-]*$/.test(el.id)) return \`#\${el.id}\`;
         const name = el.getAttribute('name');
-        if (name && /^[\\w-]+$/.test(name)) return `${el.tagName.toLowerCase()}[name="${name}"]`;
+        if (name && /^[\w-]+$/.test(name)) return \`\${el.tagName.toLowerCase()}[name="\${name}"]\`;
         const aria = el.getAttribute('aria-label');
-        if (aria && aria.length < 40) return `${el.tagName.toLowerCase()}[aria-label="${aria.replace(/"/g, '\\\\"')}"]`;
+        if (aria && aria.length < 40) return \`\${el.tagName.toLowerCase()}[aria-label="\${aria.replace(/"/g, '\\"')}"]\`;
         const testId = el.getAttribute('data-testid');
-        if (testId) return `[data-testid="${testId}"]`;
+        if (testId) return \`[data-testid="\${testId}"]\`;
         const tag = el.tagName.toLowerCase();
         const siblings = Array.from(el.parentElement?.children || []).filter((c) => c.tagName === el.tagName);
-        if (siblings.length === 1 && el.parentElement?.id && /^[a-zA-Z][\\w-]*$/.test(el.parentElement.id)) {
-          return `#${el.parentElement.id} > ${tag}`;
+        if (siblings.length === 1 && el.parentElement?.id && /^[a-zA-Z][\w-]*$/.test(el.parentElement.id)) {
+          return \`#\${el.parentElement.id} > \${tag}\`;
         }
         return tag;
       };
