@@ -1425,7 +1425,8 @@ export class BrowserManager extends EventEmitter {
         await new Promise((resolve) => setTimeout(resolve, 100));
         item = store.getDownloads().find((d) => d.id === item?.id);
       }
-      if (download.failure()) throw new Error(await download.failure() || 'Download failed.');
+      const downloadFailure = await download.failure();
+      if (downloadFailure) throw new Error(downloadFailure);
       if (!item || item.state !== 'completed') {
         throw new Error(item?.error || 'Download event fired but the file was not saved to the Atlas downloads directory.');
       }
