@@ -22,6 +22,11 @@ function assertPrincipal(principal: BrowserPrincipal): void {
  * callers must authenticate before passing a principal to this adapter. */
 export class LocalBrowserProvider implements BrowserProvider {
   readonly id = 'local' as const;
+  private readonly owners = new Map<string, string>();
+
+  private owns(principal: BrowserPrincipal, sessionId: string): boolean {
+    return this.owners.get(sessionId) === principal.userId;
+  }
 
   async capabilities(principal: BrowserPrincipal): Promise<ProviderCapabilities> {
     assertPrincipal(principal);
@@ -44,6 +49,7 @@ export class LocalBrowserProvider implements BrowserProvider {
           return failure(navigation.error?.code || 'LOCAL_START_URL_FAILED', navigation.error?.message || 'Could not open the requested start URL.');
         }
       }
+      this.owners.set(sessionId, principal.userId);
       return { ok: true, verified: true, result: {
         sessionId, provider: 'local', createdAt: new Date().toISOString(), expiresAt: null,
       } };
@@ -54,11 +60,15 @@ export class LocalBrowserProvider implements BrowserProvider {
 
   async closeSession(principal: BrowserPrincipal, sessionId: string): Promise<ProviderActionResult<{ closed: boolean }>> {
     assertPrincipal(principal);
-    return fromAction(await browserManager.closeSession(sessionId));
+    if (!this.owns(principal, sessionId)) return failure('SESSION_ACCESS_DENIED', 'This local browser session does not belong to the current user.');
+    const result = fromAction(await browserManager.closeSession(sessionId));
+    if (result.ok) this.owners.delete(sessionId);
+    return result;
   }
 
   async listTabs(principal: BrowserPrincipal, sessionId: string): Promise<ProviderActionResult<{ tabs: ProviderTab[]; activeTabId: string | null }>> {
     assertPrincipal(principal);
+    if (!this.owns(principal, sessionId)) return failure('SESSION_ACCESS_DENIED', 'This local browser session does not belong to the current user.');
     const state = browserManager.getTabs(sessionId);
     return { ok: true, verified: true, result: {
       tabs: state.tabs.map((tab) => ({
@@ -71,6 +81,7 @@ export class LocalBrowserProvider implements BrowserProvider {
 
   async navigate(principal: BrowserPrincipal, sessionId: string, tabId: string | undefined, url: string): Promise<ProviderActionResult<{ url: string; title: string }>> {
     assertPrincipal(principal);
+    if (!this.owns(principal, sessionId)) return failure('SESSION_ACCESS_DENIED', 'This local browser session does not belong to the current user.');
     const value = await browserManager.navigate(sessionId, tabId, url);
     if (!value.ok) return fromAction(value);
     return { ok: true, verified: value.verified === true, result: { url: value.data?.url ?? url, title: value.data?.title ?? '' } };
@@ -78,6 +89,7 @@ export class LocalBrowserProvider implements BrowserProvider {
 
   async observe(principal: BrowserPrincipal, sessionId: string, tabId?: string): Promise<ProviderActionResult<ProviderObservation>> {
     assertPrincipal(principal);
+    if (!this.owns(principal, sessionId)) return failure('SESSION_ACCESS_DENIED', 'This local browser session does not belong to the current user.');
     try {
       const page = await browserManager.observePage(sessionId, tabId);
       return { ok: true, verified: true, result: {
@@ -91,6 +103,7 @@ export class LocalBrowserProvider implements BrowserProvider {
 
   async execute(principal: BrowserPrincipal, sessionId: string, tabId: string | undefined, action: ProviderAction): Promise<ProviderActionResult> {
     assertPrincipal(principal);
+    if (!this.owns(principal, sessionId)) return failure('SESSION_ACCESS_DENIED', 'This local browser session does not belong to the current user.');
     const a = action.args;
     const str = (key: string, fallback = '') => typeof a[key] === 'string' ? a[key] as string : fallback;
     const num = (key: string, fallback = 0) => typeof a[key] === 'number' ? a[key] as number : fallback;
