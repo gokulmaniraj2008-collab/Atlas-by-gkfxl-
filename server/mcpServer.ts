@@ -3,6 +3,7 @@ import type { ActionResult, McpToolDefinition } from '../shared/types.ts';
 import { browserManager } from './browserManager.ts';
 import { LocalBrowserProvider } from './localBrowserProvider.ts';
 import { StaticBrowserProviderRegistry } from './providerRegistry.ts';
+import { BrowserOrchestrator } from './browserOrchestrator.ts';
 import type { BrowserPrincipal } from '../shared/provider-contract.ts';
 import { createRequestId, log } from './logger.ts';
 import { CHROME_DEVTOOLS_TOOL_PREFIX, officialChromeMcp } from './officialChromeMcp.ts';
@@ -463,12 +464,14 @@ const schemas: Record<string, z.ZodTypeAny> = {
     operation: z.enum(['create', 'list', 'close']),
     sessionId: z.string().min(1).optional(),
     startUrl: z.string().url().optional(),
+    provider: z.enum(['local', 'cloud']).optional(),
   }),
   browser_provider_action: z.object({
     sessionId: z.string().min(1),
     tabId: z.string().optional(),
     action: z.enum(['navigate', 'back', 'forward', 'reload', 'newTab', 'closeTab', 'switchTab', 'click', 'type', 'fill', 'select', 'hover', 'scroll', 'press', 'wait', 'extract', 'screenshot', 'download', 'upload', 'state']),
     args: z.record(z.string(), z.unknown()).optional().default({}),
+    provider: z.enum(['local', 'cloud']).optional(),
   }),
   browser_navigate: BaseArgs.extend({ url: z.string().min(1) }),
   browser_back: BaseArgs,
@@ -508,6 +511,7 @@ const schemas: Record<string, z.ZodTypeAny> = {
 
 const localProvider = new LocalBrowserProvider(browserManager);
 const providerRegistry = new StaticBrowserProviderRegistry([localProvider]);
+const orchestrator = new BrowserOrchestrator(providerRegistry, 'local');
 const localPrincipal = (): BrowserPrincipal => ({ userId: 'local-desktop', requestId: createRequestId('provider') });
 
 function providerToActionResult(value: any, action: string): ActionResult<unknown> {
@@ -623,22 +627,21 @@ export async function executeMcpTool(
     }
   switch (toolName) {
     case 'browser_provider_session': {
-      const provider = providerRegistry.get('local');
-      if (!provider) throw new Error('Local browser provider is unavailable.');
+      const providerId = a.provider as 'local' | 'cloud' | undefined;
       if (a.operation === 'create') {
-        return providerToActionResult(await provider.createSession(localPrincipal(), { startUrl: a.startUrl as string | undefined }), toolName);
+        return providerToActionResult(await orchestrator.createSession(localPrincipal(), { startUrl: a.startUrl as string | undefined }, providerId), toolName);
       }
       const sessionId = String(a.sessionId || '');
       if (!sessionId) throw new Error('sessionId is required for list and close operations.');
-      if (a.operation === 'close') return providerToActionResult(await provider.closeSession(localPrincipal(), sessionId), toolName);
+      if (a.operation === 'close') return providerToActionResult(await orchestrator.closeSession(localPrincipal(), sessionId, providerId), toolName);
+      const provider = providerRegistry.get(providerId ?? 'local');
+      if (!provider) throw new Error('Selected browser provider is unavailable.');
       return providerToActionResult(await provider.listTabs(localPrincipal(), sessionId), toolName);
     }
     case 'browser_provider_action': {
-      const provider = providerRegistry.get('local');
-      if (!provider) throw new Error('Local browser provider is unavailable.');
-      const value = await provider.execute(localPrincipal(), String(a.sessionId), a.tabId as string | undefined, {
+      const value = await orchestrator.execute(localPrincipal(), String(a.sessionId), {
         name: String(a.action), args: a.args as Record<string, unknown>,
-      });
+      }, a.provider as 'local' | 'cloud' | undefined);
       return providerToActionResult(value, toolName);
     }
     case 'browser_navigate':
