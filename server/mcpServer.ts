@@ -3,6 +3,64 @@ import type { ActionResult, McpToolDefinition } from '../shared/types.ts';
 import { browserManager } from './browserManager.ts';
 import { createRequestId, log } from './logger.ts';
 
+const LIVE_VIEW_URI = 'ui://atlas-browser/live-view-v1.html';
+const LIVE_VIEW_HTML = String.raw`<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Atlas Browser</title>
+<style>
+:root{color-scheme:dark;font:14px system-ui;background:#0b0e13;color:#e8edf5}*{box-sizing:border-box}
+body{margin:0;padding:12px}.shell{border:1px solid #273244;border-radius:14px;overflow:hidden;background:#111720}
+.top{display:flex;align-items:center;gap:8px;padding:10px 12px;background:#151e2a;border-bottom:1px solid #273244}
+.brand{font-weight:700}.status{font-size:11px;color:#86d7a5;margin-left:auto}.tabs{display:flex;gap:6px;padding:8px;overflow:auto;border-bottom:1px solid #273244}
+.tab{border:1px solid #334155;background:#182333;color:#dbeafe;border-radius:8px;padding:6px 9px;white-space:nowrap;cursor:pointer}
+.tab.active{background:#25446d;border-color:#4d8bd8}.toolbar{display:flex;gap:7px;padding:9px;border-bottom:1px solid #273244}
+input{min-width:0;flex:1;background:#0b1119;border:1px solid #334155;border-radius:8px;color:#fff;padding:8px}
+button{background:#26364a;border:1px solid #3b506b;color:#eef5ff;border-radius:8px;padding:7px 10px;cursor:pointer}
+button:disabled{opacity:.5}.screen{background:#080b10;min-height:180px;display:grid;place-items:center}
+.screen img{display:block;width:100%;height:auto;max-height:70vh;object-fit:contain}.meta{padding:8px 11px;color:#9eafc3;font-size:12px;overflow-wrap:anywhere}
+.actions{display:flex;gap:7px;flex-wrap:wrap;padding:9px;border-top:1px solid #273244}.error{color:#ff9a9a;padding:10px}
+</style></head><body><div class="shell">
+<div class="top"><span class="brand">Atlas Browser</span><span class="status" id="status">Connecting…</span></div>
+<div class="tabs" id="tabs"></div>
+<form class="toolbar" id="nav"><input id="url" aria-label="Address" placeholder="Enter URL or search"><button>Go</button><button type="button" id="reload">↻</button></form>
+<div class="screen" id="screen">Loading live browser viewport…</div><div class="meta" id="meta">Waiting for browser state</div>
+<div class="actions"><button id="back">← Back</button><button id="forward">Forward →</button><button id="scroll">Scroll down</button><button id="refresh">Refresh view</button><button id="open">Open full browser ↗</button></div>
+<div id="error" class="error" hidden></div></div>
+<script>
+(function(){
+const $=id=>document.getElementById(id);let sessionId='default',activeTabId=null,refreshTimer=null,busy=false;
+const app=window.openai;
+function showError(e){$('error').hidden=false;$('error').textContent=String(e&&e.message||e)}
+function clearError(){$('error').hidden=true;$('error').textContent=''}
+async function call(name,args){if(!app||typeof app.callTool!=='function')throw new Error('This ChatGPT host does not expose the MCP Apps tool bridge.');return await app.callTool(name,args)}
+function payload(result){return result&&result.structuredContent||result&&result.data||result||{}}
+function render(data){
+const d=data.data||data;sessionId=d.sessionId||sessionId;activeTabId=d.activeTabId||activeTabId;
+const tabs=d.tabs||[];$('tabs').replaceChildren();
+tabs.forEach(t=>{const b=document.createElement('button');b.className='tab'+(t.id===activeTabId?' active':'');b.textContent=t.title||t.url||'Tab';b.onclick=async()=>{try{await call('browser_switch_tab',{sessionId,tabId:t.id});activeTabId=t.id;await refresh()}catch(e){showError(e)}};$('tabs').append(b)});
+const tab=tabs.find(t=>t.id===activeTabId);if(tab)$('url').value=tab.url||'';
+const shot=d.screenshot;
+if(shot&&shot.base64){const img=document.createElement('img');img.alt='Live Atlas Browser viewport';img.src='data:'+(shot.mimeType||'image/jpeg')+';base64,'+shot.base64;$('screen').replaceChildren(img)}
+else if(!shot)$('screen').textContent='No screenshot available';
+const o=d.observation||{};$('meta').textContent=(o.title||tab&&tab.title||'Atlas Browser')+' · '+(o.url||tab&&tab.url||'')+(o.hasCaptcha?' · Verification challenge detected':'');
+$('status').textContent='● Connected';
+}
+async function refresh(){if(busy)return;busy=true;clearError();$('status').textContent='Updating…';try{const r=await call('browser_live_view',{sessionId,tabId:activeTabId||undefined});const d=payload(r);if(d.ok===false)throw new Error(d.error&&d.error.message||'Browser update failed');render(d)}catch(e){showError(e);$('status').textContent='Connection issue'}finally{busy=false}}
+$('nav').addEventListener('submit',async e=>{e.preventDefault();try{await call('browser_navigate',{sessionId,tabId:activeTabId||undefined,url:$('url').value});await refresh()}catch(err){showError(err)}});
+$('reload').onclick=async()=>{try{await call('browser_reload',{sessionId,tabId:activeTabId||undefined});await refresh()}catch(e){showError(e)}};
+$('back').onclick=async()=>{try{await call('browser_back',{sessionId,tabId:activeTabId||undefined});await refresh()}catch(e){showError(e)}};
+$('forward').onclick=async()=>{try{await call('browser_forward',{sessionId,tabId:activeTabId||undefined});await refresh()}catch(e){showError(e)}};
+$('scroll').onclick=async()=>{try{await call('browser_scroll',{sessionId,tabId:activeTabId||undefined,deltaY:550});await refresh()}catch(e){showError(e)}};
+$('refresh').onclick=refresh;
+$('open').onclick=()=>{if($('url').value)window.open($('url').value,'_blank','noopener');};
+function init(){const input=app&&app.toolInput||{};sessionId=input.sessionId||'default';activeTabId=input.tabId||null;
+const out=app&&app.toolOutput;if(out){const d=payload(out);if(d.data||d.screenshot)render(d)}
+refresh();refreshTimer=setInterval(refresh,5000)}
+window.addEventListener('beforeunload',()=>{if(refreshTimer)clearInterval(refreshTimer)});
+init();
+})();
+</script></body></html>`;
+
 export const MCP_TOOLS: McpToolDefinition[] = [
   {
     name: 'browser_navigate',
@@ -261,6 +319,23 @@ export const MCP_TOOLS: McpToolDefinition[] = [
     },
   },
   {
+    name: 'browser_live_view',
+    description: 'Open Atlas Browser as an interactive live browser panel in ChatGPT, showing the current tab screenshot and controls. Use this when the user asks to open/show the browser tab in chat.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        sessionId: { type: 'string', description: 'Browser session ID (defaults to default).' },
+        tabId: { type: 'string', description: 'Optional tab to show.' },
+      },
+    },
+    _meta: {
+      ui: { resourceUri: 'ui://atlas-browser/live-view-v1.html', visibility: ['model', 'app'] },
+      'openai/outputTemplate': 'ui://atlas-browser/live-view-v1.html',
+      'openai/toolInvocation/invoking': 'Opening Atlas Browser…',
+      'openai/toolInvocation/invoked': 'Atlas Browser is ready.',
+    },
+  },
+  {
     name: 'browser_playback_state',
     description: 'Read real HTML5 / YouTube video playback telemetry (paused, currentTime, duration, volume, fullscreen, captions).',
     inputSchema: {
@@ -311,6 +386,7 @@ const schemas: Record<string, z.ZodTypeAny> = {
     filename: z.string().min(1).max(255),
     contentBase64: z.string().min(1).max(7 * 1024 * 1024),
   }),
+  browser_live_view: BaseArgs,
   browser_playback_state: BaseArgs,
 };
 
@@ -415,6 +491,34 @@ export async function executeMcpTool(
       return await browserManager.triggerDownload(sid, tid, a.selector as string, (a.timeoutMs as number) || 15000);
     case 'browser_upload':
       return await browserManager.uploadFile(sid, tid, a.selector as string, a.filename as string, a.contentBase64 as string);
+    case 'browser_live_view': {
+      await browserManager.ensureSession(sid);
+      if (tid && !browserManager.getTab(sid, tid)) throw new Error('Requested tab was not found.');
+      const tabs = browserManager.getTabs(sid);
+      const activeTabId = tid || tabs.activeTabId || undefined;
+      const [observation, screenshot] = await Promise.all([
+        browserManager.observePage(sid, activeTabId),
+        browserManager.screenshot(sid, activeTabId, false),
+      ]);
+      if (!screenshot.ok || !screenshot.data) {
+        return { ...screenshot, action: 'browser_live_view' };
+      }
+      return {
+        ok: true,
+        requestId: reqId,
+        action: 'browser_live_view',
+        durationMs: Date.now() - start,
+        data: {
+          sessionId: sid,
+          ...tabs,
+          activeTabId,
+          observation,
+          screenshot: screenshot.data,
+        },
+        verified: true,
+        verificationNote: 'Current browser tab state and viewport screenshot captured.',
+      };
+    }
     case 'browser_playback_state':
       return await browserManager.getPlayback(sid, tid);
     default:
@@ -475,6 +579,38 @@ export async function handleMcpJsonRpc(body: JsonRpcRequest): Promise<Record<str
     return { jsonrpc: '2.0', id, result: {} };
   }
 
+  if (method === 'resources/list') {
+    return {
+      jsonrpc: '2.0', id,
+      result: {
+        resources: [{
+          uri: LIVE_VIEW_URI,
+          name: 'Atlas Browser Live View',
+          description: 'Interactive browser tab preview for ChatGPT.',
+          mimeType: 'text/html;profile=mcp-app',
+        }],
+      },
+    };
+  }
+
+  if (method === 'resources/read') {
+    const uri = body.params?.uri;
+    if (uri !== LIVE_VIEW_URI) {
+      return { jsonrpc: '2.0', id, error: { code: -32602, message: 'Unknown resource URI.' } };
+    }
+    return {
+      jsonrpc: '2.0', id,
+      result: {
+        contents: [{
+          uri: LIVE_VIEW_URI,
+          mimeType: 'text/html;profile=mcp-app',
+          text: LIVE_VIEW_HTML,
+          _meta: { ui: { prefersBorder: true, domain: 'https://atlas-by-gkfxl.onrender.com' } },
+        }],
+      },
+    };
+  }
+
   if (method === 'tools/list') {
     return {
       jsonrpc: '2.0',
@@ -490,6 +626,22 @@ export async function handleMcpJsonRpc(body: JsonRpcRequest): Promise<Record<str
     const name = typeof params.name === 'string' ? params.name : '';
     const args = (params.arguments && typeof params.arguments === 'object' ? params.arguments : {}) as Record<string, unknown>;
     const result = await executeMcpTool(name, args);
+
+    if (result.ok && name === 'browser_live_view' && result.data && typeof result.data === 'object') {
+      const data = result.data as { screenshot: { mimeType: string; base64: string; width: number; height: number }; [key: string]: unknown };
+      return {
+        jsonrpc: '2.0',
+        id,
+        result: {
+          isError: false,
+          content: [
+            { type: 'image', mimeType: data.screenshot.mimeType, data: data.screenshot.base64 },
+            { type: 'text', text: 'Atlas Browser live view ready.' },
+          ],
+          structuredContent: data,
+        },
+      };
+    }
 
     if (result.ok && name === 'browser_screenshot' && result.data && typeof result.data === 'object') {
       const shot = result.data as { mimeType: string; base64: string; width: number; height: number };
