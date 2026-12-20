@@ -27,7 +27,7 @@ export class LocalBrowserProvider implements BrowserProvider {
     assertPrincipal(principal);
     return {
       tabs: true, screenshots: true, pageInspection: true,
-      accessibilitySnapshot: false, uploads: false, downloads: true,
+      accessibilitySnapshot: false, uploads: false, downloads: false,
       persistentProfile: true, remoteExecution: false, maxUploadBytes: 0,
     };
   }
