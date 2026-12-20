@@ -3,14 +3,14 @@ import assert from 'node:assert/strict';
 import { LocalBrowserProvider } from '../server/localBrowserProvider.ts';
 
 function createFakeManager() {
-  const sessions = new Map();
+  const sessions = new Map<string, { tabs: Array<{ id: string; url: string; title: string; isLoading: boolean }>; activeTabId: string | null }>();
   return {
     sessions,
-    async ensureSession(id) { sessions.set(id, { tabs: [{ id: 'tab-1', url: 'atlas://newtab', title: 'New Tab', isLoading: false }], activeTabId: 'tab-1' }); },
-    async navigate(id, _tab, url) { const s=sessions.get(id); if(!s) return {ok:false,error:{code:'NO_SESSION',message:'missing'}}; s.tabs[0].url=url; return {ok:true,verified:true,data:{url,title:'Test page'}}; },
-    async closeSession(id) { const existed=sessions.delete(id); return {ok:true,verified:true,data:{closed:existed}}; },
-    getTabs(id) { const s=sessions.get(id); return s ? s : {tabs:[],activeTabId:null}; },
-    async observePage(id) { const s=sessions.get(id); return {url:s?.tabs[0]?.url||'atlas://newtab',title:'Test page',textExcerpt:'test content'}; },
+    async ensureSession(id: string) { sessions.set(id, { tabs: [{ id: 'tab-1', url: 'atlas://newtab', title: 'New Tab', isLoading: false }], activeTabId: 'tab-1' }); },
+    async navigate(id: string, _tab: string | undefined, url: string) { const s=sessions.get(id); if(!s) return {ok:false,error:{code:'NO_SESSION',message:'missing'}}; s.tabs[0].url=url; return {ok:true,verified:true,data:{url,title:'Test page'}}; },
+    async closeSession(id: string) { const existed=sessions.delete(id); return {ok:true,verified:true,data:{closed:existed}}; },
+    getTabs(id: string) { const s=sessions.get(id); return s ? s : {tabs:[],activeTabId:null}; },
+    async observePage(id: string) { const s=sessions.get(id); return {url:s?.tabs[0]?.url||'atlas://newtab',title:'Test page',textExcerpt:'test content'}; },
     async goBack() { return {ok:true,verified:true,data:{url:'https://previous.example'}}; },
   };
 }
