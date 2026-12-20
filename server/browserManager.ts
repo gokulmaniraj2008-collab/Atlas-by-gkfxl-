@@ -1353,20 +1353,48 @@ export class BrowserManager extends EventEmitter {
       const session = await this.ensureSession(sessionId);
       const tab = this.getTab(session.id, tabId);
       if (!tab) throw new Error('No active tab found.');
-      const buf = await tab.page.screenshot({ type: 'jpeg', quality: 82, fullPage, timeout: 15000 });
-      return {
-        ok: true,
-        requestId: reqId,
-        action: 'screenshot',
-        durationMs: Date.now() - start,
-        data: {
-          mimeType: 'image/jpeg',
-          base64: buf.toString('base64'),
-          width: tab.info.viewport.width,
-          height: tab.info.viewport.height,
-        },
-        verified: buf.length > 500,
-      };
+      // CDP capture avoids Playwright's document.fonts.ready wait, which can hang on remote pages.
+      let cdp = tab.cdp;
+      let ownsCdp = false;
+      if (!cdp) {
+        cdp = await session.context.newCDPSession(tab.page);
+        ownsCdp = true;
+      }
+      try {
+        const params: Record<string, unknown> = {
+          format: 'jpeg',
+          quality: 82,
+          fromSurface: true,
+          captureBeyondViewport: fullPage,
+        };
+        if (fullPage) {
+          const metrics = await cdp.send('Page.getLayoutMetrics');
+          const size = metrics.cssContentSize || metrics.contentSize;
+          if (size?.width && size?.height) {
+            params.clip = { x: 0, y: 0, width: size.width, height: size.height, scale: 1 };
+          }
+        }
+        const captured = await cdp.send('Page.captureScreenshot', params) as { data?: string };
+        if (!captured.data) throw new Error('Chromium returned an empty screenshot.');
+        const dimensions = fullPage
+          ? await tab.page.evaluate(() => ({ width: document.documentElement.scrollWidth, height: document.documentElement.scrollHeight })).catch(() => tab.info.viewport)
+          : tab.info.viewport;
+        return {
+          ok: true,
+          requestId: reqId,
+          action: 'screenshot',
+          durationMs: Date.now() - start,
+          data: {
+            mimeType: 'image/jpeg',
+            base64: captured.data,
+            width: dimensions.width,
+            height: dimensions.height,
+          },
+          verified: captured.data.length > 500,
+        };
+      } finally {
+        if (ownsCdp) await cdp.detach().catch(() => {});
+      }
     } catch (err) {
       return this.failResult(reqId, 'screenshot', start, 'SCREENSHOT_FAILED', err, 'Ensure the tab is open and not crashed.');
     }
@@ -1434,24 +1462,24 @@ export class BrowserManager extends EventEmitter {
     }
 
     const obs = await tab.page.evaluate(() => {
-      const isVisible = (el: Element): boolean => {
+      function isVisible(el: Element): boolean {
         const rect = el.getBoundingClientRect();
         if (rect.width < 4 || rect.height < 4) return false;
         const style = window.getComputedStyle(el);
         return style.visibility !== 'hidden' && style.display !== 'none' && Number(style.opacity) > 0;
-      };
+      }
 
-      const cssSelectorFor = (el: Element): string => {
-        if (el.id && /^[a-zA-Z][\w-]*$/.test(el.id)) return `#${el.id}`;
+      function cssSelectorFor(el: Element): string {
+        if (el.id && /^[a-zA-Z][\\w-]*$/.test(el.id)) return `#${el.id}`;
         const name = el.getAttribute('name');
-        if (name && /^[\w-]+$/.test(name)) return `${el.tagName.toLowerCase()}[name="${name}"]`;
+        if (name && /^[\\w-]+$/.test(name)) return `${el.tagName.toLowerCase()}[name="${name}"]`;
         const aria = el.getAttribute('aria-label');
-        if (aria && aria.length < 40) return `${el.tagName.toLowerCase()}[aria-label="${aria.replace(/"/g, '\\"')}"]`;
+        if (aria && aria.length < 40) return `${el.tagName.toLowerCase()}[aria-label="${aria.replace(/"/g, '\\\\"')}"]`;
         const testId = el.getAttribute('data-testid');
         if (testId) return `[data-testid="${testId}"]`;
         const tag = el.tagName.toLowerCase();
         const siblings = Array.from(el.parentElement?.children || []).filter((c) => c.tagName === el.tagName);
-        if (siblings.length === 1 && el.parentElement?.id && /^[a-zA-Z][\w-]*$/.test(el.parentElement.id)) {
+        if (siblings.length === 1 && el.parentElement?.id && /^[a-zA-Z][\\w-]*$/.test(el.parentElement.id)) {
           return `#${el.parentElement.id} > ${tag}`;
         }
         return tag;
