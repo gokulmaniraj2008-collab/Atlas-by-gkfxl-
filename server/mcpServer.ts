@@ -45,7 +45,18 @@ else if(!shot)$('screen').textContent='No screenshot available';
 const o=d.observation||{};$('meta').textContent=(o.title||tab&&tab.title||'Atlas Browser')+' · '+(o.url||tab&&tab.url||'')+(o.hasCaptcha?' · Verification challenge detected':'');
 $('status').textContent='● Connected';
 }
-async function refresh(){if(busy)return;busy=true;clearError();$('status').textContent='Updating…';try{const r=await call('browser_live_view',{sessionId,tabId:activeTabId||undefined});const d=payload(r);if(d.ok===false)throw new Error(d.error&&d.error.message||'Browser update failed');render(d)}catch(e){showError(e);$('status').textContent='Connection issue'}finally{busy=false}}
+async function refresh(){if(busy)return;busy=true;clearError();$('status').textContent='Updating…';try{
+const [stateResult,shotResult]=await Promise.all([
+call('browser_get_state',{sessionId,tabId:activeTabId||undefined}),
+call('browser_screenshot',{sessionId,tabId:activeTabId||undefined})
+]);
+const state=payload(stateResult);if(state.ok===false)throw new Error(state.error&&state.error.message||'Browser state unavailable');
+const shotContent=shotResult&&shotResult.content||[];
+const image=shotContent.find(item=>item.type==='image');
+const d=state.data||state;
+d.screenshot=image?{mimeType:image.mimeType||'image/jpeg',base64:image.data}:null;
+render(d);
+}catch(e){showError(e);$('status').textContent='Connection issue'}finally{busy=false}}
 $('nav').addEventListener('submit',async e=>{e.preventDefault();try{await call('browser_navigate',{sessionId,tabId:activeTabId||undefined,url:$('url').value});await refresh()}catch(err){showError(err)}});
 $('reload').onclick=async()=>{try{await call('browser_reload',{sessionId,tabId:activeTabId||undefined});await refresh()}catch(e){showError(e)}};
 $('back').onclick=async()=>{try{await call('browser_back',{sessionId,tabId:activeTabId||undefined});await refresh()}catch(e){showError(e)}};
@@ -570,6 +581,7 @@ export async function handleMcpJsonRpc(body: JsonRpcRequest): Promise<Record<str
         },
         capabilities: {
           tools: { listChanged: false },
+          resources: { subscribe: false, listChanged: false },
         },
       },
     };
