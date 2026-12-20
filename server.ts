@@ -14,7 +14,7 @@ import { createRequestId, log } from './server/logger.ts';
 import { executeMcpTool, getMcpTools, handleMcpJsonRpc, MCP_TOOLS } from './server/mcpServer.ts';
 import { CHROME_DEVTOOLS_TOOL_PREFIX, officialChromeMcp } from './server/officialChromeMcp.ts';
 import { createSandboxRouter, ensureSampleVideo } from './server/sandbox.ts';
-import { safeResolveInside, safeSessionId } from './server/security.ts';
+import { isAllowedBrowserSocketOrigin, isLoopbackAddress, safeResolveInside, safeSessionId } from './server/security.ts';
 import { DOWNLOADS_DIR, store } from './server/store.ts';
 import { runTestSuite } from './server/testRunner.ts';
 
@@ -85,7 +85,7 @@ export async function startServer(options: AtlasServerOptions = {}) {
 
   const isLoopbackRequest = (req: express.Request): boolean => {
     const address = req.socket.remoteAddress || '';
-    return address === '::1' || address === '127.0.0.1' || address.startsWith('127.') || address.startsWith('::ffff:127.');
+    return isLoopbackAddress(address);
   };
 
   app.get('/api/browser/provider', (req, res) => {
@@ -493,7 +493,16 @@ export async function startServer(options: AtlasServerOptions = {}) {
   }
 
   const server = http.createServer(app);
-  const wss = new WebSocketServer({ server, path: '/ws/browser' });
+  const wss = new WebSocketServer({
+    server,
+    path: '/ws/browser',
+    verifyClient: (info, done) => {
+      const remoteAddress = info.req.socket.remoteAddress || '';
+      const allowed = isLoopbackAddress(remoteAddress) &&
+        isAllowedBrowserSocketOrigin(info.origin, info.req.headers.host || '');
+      done(allowed, allowed ? 200 : 403, allowed ? undefined : 'Forbidden browser socket origin');
+    },
+  });
 
   interface ClientSub {
     ws: WebSocket;
@@ -604,7 +613,7 @@ export async function startServer(options: AtlasServerOptions = {}) {
   });
 
   const port = options.port ?? PORT;
-  const host = options.host ?? '0.0.0.0';
+  const host = options.host ?? '127.0.0.1';
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject);
     server.listen(port, host, resolve);
