@@ -28,47 +28,89 @@ button:disabled{opacity:.5}.screen{background:#080b10;min-height:180px;display:g
 <div id="error" class="error" hidden></div></div>
 <script>
 (function(){
-const $=id=>document.getElementById(id);let sessionId='default',activeTabId=null,refreshTimer=null,busy=false;
-const app=window.openai;
+const $=id=>document.getElementById(id);
+let sessionId='default',activeTabId=null,refreshTimer=null,busy=false,rpcId=0;
+const pending=new Map();
 function showError(e){$('error').hidden=false;$('error').textContent=String(e&&e.message||e)}
 function clearError(){$('error').hidden=true;$('error').textContent=''}
-async function call(name,args){if(!app||typeof app.callTool!=='function')throw new Error('This ChatGPT host does not expose the MCP Apps tool bridge.');return await app.callTool(name,args)}
+function rpcNotify(method,params={}){window.parent.postMessage({jsonrpc:'2.0',method,params},'*')}
+function rpcRequest(method,params={}){
+ const id=++rpcId;
+ return new Promise((resolve,reject)=>{
+  pending.set(id,{resolve,reject});
+  window.parent.postMessage({jsonrpc:'2.0',id,method,params},'*');
+  setTimeout(()=>{const p=pending.get(id);if(p){pending.delete(id);p.reject(new Error('Host request timed out: '+method))}},20000);
+ });
+}
 function payload(result){return result&&result.structuredContent||result&&result.data||result||{}}
 function render(data){
-const d=data.data||data;sessionId=d.sessionId||sessionId;activeTabId=d.activeTabId||activeTabId;
-const tabs=d.tabs||[];$('tabs').replaceChildren();
-tabs.forEach(t=>{const b=document.createElement('button');b.className='tab'+(t.id===activeTabId?' active':'');b.textContent=t.title||t.url||'Tab';b.onclick=async()=>{try{await call('browser_switch_tab',{sessionId,tabId:t.id});activeTabId=t.id;await refresh()}catch(e){showError(e)}};$('tabs').append(b)});
-const tab=tabs.find(t=>t.id===activeTabId);if(tab)$('url').value=tab.url||'';
-const shot=d.screenshot;
-if(shot&&shot.base64){const img=document.createElement('img');img.alt='Live Atlas Browser viewport';img.src='data:'+(shot.mimeType||'image/jpeg')+';base64,'+shot.base64;$('screen').replaceChildren(img)}
-else if(!shot)$('screen').textContent='No screenshot available';
-const o=d.observation||{};$('meta').textContent=(o.title||tab&&tab.title||'Atlas Browser')+' · '+(o.url||tab&&tab.url||'')+(o.hasCaptcha?' · Verification challenge detected':'');
-$('status').textContent='● Connected';
+ const d=data.data||data;sessionId=d.sessionId||sessionId;activeTabId=d.activeTabId||activeTabId;
+ const tabs=d.tabs||[];$('tabs').replaceChildren();
+ tabs.forEach(t=>{const b=document.createElement('button');b.className='tab'+(t.id===activeTabId?' active':'');b.textContent=t.title||t.url||'Tab';b.onclick=async()=>{try{await call('browser_switch_tab',{sessionId,tabId:t.id});activeTabId=t.id;await refresh()}catch(e){showError(e)}};$('tabs').append(b)});
+ const tab=tabs.find(t=>t.id===activeTabId);if(tab)$('url').value=tab.url||'';
+ const shot=d.screenshot;
+ if(shot&&shot.base64){const img=document.createElement('img');img.alt='Live Atlas Browser viewport';img.src='data:'+(shot.mimeType||'image/jpeg')+';base64,'+shot.base64;$('screen').replaceChildren(img)}
+ else if(!shot)$('screen').textContent='No screenshot available';
+ const o=d.observation||{};$('meta').textContent=(o.title||tab&&tab.title||'Atlas Browser')+' · '+(o.url||tab&&tab.url||'')+(o.hasCaptcha?' · Verification challenge detected':'');
+ $('status').textContent='● Connected';
 }
-async function refresh(){if(busy)return;busy=true;clearError();$('status').textContent='Updating…';try{
-const [stateResult,shotResult]=await Promise.all([
-call('browser_get_state',{sessionId,tabId:activeTabId||undefined}),
-call('browser_screenshot',{sessionId,tabId:activeTabId||undefined})
-]);
-const state=payload(stateResult);if(state.ok===false)throw new Error(state.error&&state.error.message||'Browser state unavailable');
-const shotContent=shotResult&&shotResult.content||[];
-const image=shotContent.find(item=>item.type==='image');
-const d=state.data||state;
-d.screenshot=image?{mimeType:image.mimeType||'image/jpeg',base64:image.data}:null;
-render(d);
-}catch(e){showError(e);$('status').textContent='Connection issue'}finally{busy=false}}
+function applyToolResult(result){
+ const d=payload(result);
+ const image=(result&&result.content||[]).find(item=>item.type==='image');
+ if(image){d.screenshot={mimeType:image.mimeType||'image/jpeg',base64:image.data}}
+ if(d.data||d.tabs||d.screenshot)render(d);
+}
+window.addEventListener('message',event=>{
+ if(event.source!==window.parent)return;
+ const message=event.data;if(!message||message.jsonrpc!=='2.0')return;
+ if(typeof message.id==='number'){
+  const p=pending.get(message.id);if(!p)return;pending.delete(message.id);
+  if(message.error)p.reject(message.error);else p.resolve(message.result);return;
+ }
+ if(message.method==='ui/notifications/tool-result')applyToolResult(message.params||{});
+ if(message.method==='ui/notifications/tool-input'){
+  const input=(message.params||{}).toolInput||(message.params||{});
+  sessionId=input.sessionId||sessionId;activeTabId=input.tabId||activeTabId;
+  refresh();
+ }
+},{passive:true});
+const bridgeReady=(async()=>{
+ const initialized=await rpcRequest('ui/initialize',{
+  appInfo:{name:'atlas-browser-live-view',version:'1.0.0'},
+  appCapabilities:{},
+  protocolVersion:'2026-01-26'
+ });
+ rpcNotify('ui/notifications/initialized',{});
+ const context=initialized&&initialized.hostContext||{};
+ const input=context.toolInput||{};
+ sessionId=input.sessionId||'default';activeTabId=input.tabId||null;
+ if(context.toolOutput)applyToolResult(context.toolOutput);
+})();
+async function call(name,args){await bridgeReady;return await rpcRequest('tools/call',{name,arguments:args})}
+async function refresh(){
+ if(busy)return;busy=true;clearError();$('status').textContent='Updating…';
+ try{
+  const [stateResult,shotResult]=await Promise.all([
+   call('browser_get_state',{sessionId,tabId:activeTabId||undefined}),
+   call('browser_screenshot',{sessionId,tabId:activeTabId||undefined})
+  ]);
+  const state=payload(stateResult);if(state.ok===false)throw new Error(state.error&&state.error.message||'Browser state unavailable');
+  const shotContent=shotResult&&shotResult.content||[];
+  const image=shotContent.find(item=>item.type==='image');
+  const d=state.data||state;
+  d.screenshot=image?{mimeType:image.mimeType||'image/jpeg',base64:image.data}:null;
+  render(d);
+ }catch(e){showError(e);$('status').textContent='Connection issue'}finally{busy=false}
+}
 $('nav').addEventListener('submit',async e=>{e.preventDefault();try{await call('browser_navigate',{sessionId,tabId:activeTabId||undefined,url:$('url').value});await refresh()}catch(err){showError(err)}});
 $('reload').onclick=async()=>{try{await call('browser_reload',{sessionId,tabId:activeTabId||undefined});await refresh()}catch(e){showError(e)}};
 $('back').onclick=async()=>{try{await call('browser_back',{sessionId,tabId:activeTabId||undefined});await refresh()}catch(e){showError(e)}};
 $('forward').onclick=async()=>{try{await call('browser_forward',{sessionId,tabId:activeTabId||undefined});await refresh()}catch(e){showError(e)}};
 $('scroll').onclick=async()=>{try{await call('browser_scroll',{sessionId,tabId:activeTabId||undefined,deltaY:550});await refresh()}catch(e){showError(e)}};
 $('refresh').onclick=refresh;
-$('open').onclick=()=>{if($('url').value)window.open($('url').value,'_blank','noopener');};
-function init(){const input=app&&app.toolInput||{};sessionId=input.sessionId||'default';activeTabId=input.tabId||null;
-const out=app&&app.toolOutput;if(out){const d=payload(out);if(d.data||d.screenshot)render(d)}
-refresh();refreshTimer=setInterval(refresh,5000)}
+$('open').onclick=()=>{if($('url').value)window.open($('url').value,'_blank','noopener')};
+bridgeReady.then(()=>{refresh();refreshTimer=setInterval(refresh,5000)}).catch(showError);
 window.addEventListener('beforeunload',()=>{if(refreshTimer)clearInterval(refreshTimer)});
-init();
 })();
 </script></body></html>`;
 
