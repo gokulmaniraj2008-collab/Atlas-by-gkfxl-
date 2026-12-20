@@ -232,6 +232,35 @@ export const MCP_TOOLS: McpToolDefinition[] = [
     },
   },
   {
+    name: 'browser_download',
+    description: 'Click a download link or button, wait for the download, and verify it was saved in Atlas Browser downloads.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        sessionId: { type: 'string' },
+        tabId: { type: 'string' },
+        selector: { type: 'string', description: 'CSS or Playwright selector for the download link/button.' },
+        timeoutMs: { type: 'number', description: 'Maximum wait for the download event (default 15000).' },
+      },
+      required: ['selector'],
+    },
+  },
+  {
+    name: 'browser_upload',
+    description: 'Upload one file to a webpage file input using base64 content (maximum 5 MB).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        sessionId: { type: 'string' },
+        tabId: { type: 'string' },
+        selector: { type: 'string', description: 'CSS selector for input[type=file].' },
+        filename: { type: 'string' },
+        contentBase64: { type: 'string', description: 'Base64-encoded file bytes; maximum decoded size 5 MB.' },
+      },
+      required: ['selector', 'filename', 'contentBase64'],
+    },
+  },
+  {
     name: 'browser_playback_state',
     description: 'Read real HTML5 / YouTube video playback telemetry (paused, currentTime, duration, volume, fullscreen, captions).',
     inputSchema: {
@@ -273,6 +302,15 @@ const schemas: Record<string, z.ZodTypeAny> = {
   browser_extract: BaseArgs.extend({ selector: z.string().optional() }),
   browser_screenshot: BaseArgs.extend({ fullPage: z.boolean().optional().default(false) }),
   browser_get_state: BaseArgs,
+  browser_download: BaseArgs.extend({
+    selector: z.string().min(1),
+    timeoutMs: z.number().min(500).max(30000).optional(),
+  }),
+  browser_upload: BaseArgs.extend({
+    selector: z.string().min(1),
+    filename: z.string().min(1).max(255),
+    contentBase64: z.string().min(1).max(7 * 1024 * 1024),
+  }),
   browser_playback_state: BaseArgs,
 };
 
@@ -373,6 +411,10 @@ export async function executeMcpTool(
         verified: true,
       };
     }
+    case 'browser_download':
+      return await browserManager.triggerDownload(sid, tid, a.selector as string, (a.timeoutMs as number) || 15000);
+    case 'browser_upload':
+      return await browserManager.uploadFile(sid, tid, a.selector as string, a.filename as string, a.contentBase64 as string);
     case 'browser_playback_state':
       return await browserManager.getPlayback(sid, tid);
     default:
