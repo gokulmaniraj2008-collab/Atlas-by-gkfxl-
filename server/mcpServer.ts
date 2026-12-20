@@ -139,7 +139,7 @@ export const MCP_TOOLS: McpToolDefinition[] = [
       properties: {
         sessionId: { type: 'string' },
         tabId: { type: 'string' },
-        action: { type: 'string', enum: ['navigate', 'back', 'forward', 'reload', 'newTab', 'closeTab', 'switchTab', 'click', 'type', 'fill', 'scroll', 'press', 'extract', 'screenshot'] },
+        action: { type: 'string', enum: ['navigate', 'back', 'forward', 'reload', 'newTab', 'closeTab', 'switchTab', 'click', 'type', 'fill', 'select', 'hover', 'scroll', 'press', 'wait', 'extract', 'screenshot', 'download', 'upload'] },
         args: { type: 'object', additionalProperties: true },
       },
       required: ['sessionId', 'action'],
@@ -468,7 +468,7 @@ const schemas: Record<string, z.ZodTypeAny> = {
   browser_provider_action: z.object({
     sessionId: z.string().min(1),
     tabId: z.string().optional(),
-    action: z.enum(['navigate', 'back', 'forward', 'reload', 'newTab', 'closeTab', 'switchTab', 'click', 'type', 'fill', 'scroll', 'press', 'extract', 'screenshot']),
+    action: z.enum(['navigate', 'back', 'forward', 'reload', 'newTab', 'closeTab', 'switchTab', 'click', 'type', 'fill', 'select', 'hover', 'scroll', 'press', 'wait', 'extract', 'screenshot', 'download', 'upload']),
     args: z.record(z.string(), z.unknown()).optional().default({}),
   }),
   browser_navigate: BaseArgs.extend({ url: z.string().min(1) }),
@@ -521,6 +521,10 @@ function providerToActionResult(value: any, action: string): ActionResult<unknow
     verified: value.verified === true,
     ...(value.error ? { error: { code: value.error.code, message: value.error.message, recovery: 'Check the session and retry with a supported action.' } } : {}),
   };
+}
+
+export async function claimLocalAgentSession(sessionId: string): Promise<void> {
+  await localProvider.claimExistingSession(localPrincipal, sessionId);
 }
 
 export async function executeMcpTool(
@@ -600,6 +604,24 @@ export async function executeMcpTool(
   log('info', 'mcp.tool_call', { requestId: reqId, tool: toolName, sessionId: sid });
 
   try {
+    const providerActionNames: Record<string, string> = {
+      browser_navigate: 'navigate', browser_back: 'back', browser_forward: 'forward',
+      browser_reload: 'reload', browser_new_tab: 'newTab', browser_close_tab: 'closeTab',
+      browser_switch_tab: 'switchTab', browser_click: 'click', browser_type: 'type',
+      browser_fill: 'fill', browser_select: 'select', browser_hover: 'hover',
+      browser_scroll: 'scroll', browser_press_key: 'press', browser_wait: 'wait',
+      browser_extract: 'extract', browser_screenshot: 'screenshot',
+      browser_download: 'download', browser_upload: 'upload', browser_get_state: 'state',
+    };
+    const providerAction = providerActionNames[toolName];
+    if (providerAction && localProvider.ownsSession(localPrincipal, sid)) {
+      const args = { ...a };
+      delete args.sessionId;
+      delete args.tabId;
+      return providerToActionResult(await localProvider.execute(localPrincipal, sid, tid, {
+        name: providerAction, args,
+      }), toolName);
+    }
   switch (toolName) {
     case 'browser_provider_session': {
       const provider = providerRegistry.get('local');
