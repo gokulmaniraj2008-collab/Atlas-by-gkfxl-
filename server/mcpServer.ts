@@ -636,7 +636,7 @@ export async function executeMcpTool(
     case 'browser_provider_action': {
       const provider = providerRegistry.get('local');
       if (!provider) throw new Error('Local browser provider is unavailable.');
-      const value = await provider.execute(localPrincipal, String(a.sessionId), a.tabId as string | undefined, {
+      const value = await provider.execute(localPrincipal(), String(a.sessionId), a.tabId as string | undefined, {
         name: String(a.action), args: a.args as Record<string, unknown>,
       });
       return providerToActionResult(value, toolName);
