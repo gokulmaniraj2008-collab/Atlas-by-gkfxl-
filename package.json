@@ -10,7 +10,8 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "test:atlas": "tsx server/runTestsCli.ts"
+    "test:atlas": "tsx server/runTestsCli.ts",
+    "test:chromium": "tsx tests/chromium-smoke.ts"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",
