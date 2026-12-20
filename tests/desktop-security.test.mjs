@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { isAllowedBrowserSocketOrigin, isLoopbackAddress } from '../server/security.ts';
 import {
   createSecureWebPreferences,
   DESKTOP_CONTENT_SECURITY_POLICY,
