@@ -355,6 +355,35 @@ const TESTS: TestSpec[] = [
       }
     },
   },
+
+  {
+    id: 'mcp_visual_response',
+    number: 16,
+    name: 'MCP browser state and screenshot image response',
+    category: 'deterministic',
+    async run({ origin }) {
+      const sessionId = `mcp-visual-${Date.now()}`;
+      const nav = await handleMcpJsonRpc({
+        jsonrpc: '2.0', id: 101, method: 'tools/call',
+        params: { name: 'browser_navigate', arguments: { sessionId, url: `${origin}/sandbox/lab` } },
+      });
+      if ((nav?.result as { isError?: boolean })?.isError) throw new Error('MCP navigation failed before visual checks.');
+      const state = await handleMcpJsonRpc({
+        jsonrpc: '2.0', id: 102, method: 'tools/call',
+        params: { name: 'browser_get_state', arguments: { sessionId } },
+      });
+      if ((state?.result as { isError?: boolean })?.isError) throw new Error('MCP browser_get_state failed on a real page.');
+      const shot = await handleMcpJsonRpc({
+        jsonrpc: '2.0', id: 103, method: 'tools/call',
+        params: { name: 'browser_screenshot', arguments: { sessionId } },
+      });
+      const result = shot?.result as { isError?: boolean; content?: Array<{ type?: string; mimeType?: string; data?: string }> };
+      if (result?.isError) throw new Error('MCP browser_screenshot returned an error.');
+      const image = result?.content?.find((item) => item.type === 'image' && item.mimeType === 'image/jpeg' && Boolean(item.data));
+      if (!image) throw new Error('MCP screenshot response did not contain an image/jpeg content block.');
+      return { detail: 'Real page observed and screenshot returned as MCP image content.' };
+    },
+  },
 ];
 
 export async function runTestSuite(options: { includeLiveSmoke?: boolean } = {}): Promise<TestSuiteReport> {
