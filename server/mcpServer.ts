@@ -641,7 +641,7 @@ export async function executeMcpTool(
     case 'browser_provider_action': {
       const value = await orchestrator.execute(localPrincipal(), String(a.sessionId), {
         name: String(a.action), args: a.args as Record<string, unknown>,
-      }, a.provider as 'local' | 'cloud' | undefined);
+      }, a.provider as 'local' | 'cloud' | undefined, a.tabId as string | undefined);
       return providerToActionResult(value, toolName);
     }
     case 'browser_navigate':
